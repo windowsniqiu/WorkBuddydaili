@@ -13,7 +13,7 @@
 
 项目已内置 `.github/workflows/build.yml`：
 
-1. 推送代码到 `main` / `master` 或手动触发 **Actions → Android CI & Build APK**，即可自动运行单元测试并生成可下载的 **Debug APK**（workflow 会自动生成临时 `debug.keystore`）。
+1. 推送代码到 `main` / `master` 或手动触发 **Actions → Android CI & Build APK**，工作流会自动配置 JDK 21、Gradle 9.3.1 与 Android SDK，生成可下载的 **Debug APK**（自动生成临时 `debug.keystore`）并运行单元测试。
 2. 如需自动构建签名版 **Release APK**，在仓库 **Settings → Secrets and variables → Actions** 中添加以下 Secrets：
    - `RELEASE_KEYSTORE_BASE64`：签名 `.jks` 文件的 Base64 字符串
    - `STORE_PASSWORD`：Keystore 密码

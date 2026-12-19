@@ -20,14 +20,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses & install required platforms
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-36" "platforms;android-37" "build-tools;36.0.0" || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
       - name: Ensure debug.keystore exists
         run: |
@@ -41,27 +51,18 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Ensure gradlew is executable
+      - name: Choose Gradle command
+        id: gradle_cmd
         run: |
           if [ -f gradlew ]; then
             chmod +x gradlew
-          fi
-
-      - name: Run unit tests
-        run: |
-          if [ -f gradlew ]; then
-            ./gradlew :app:testDebugUnitTest --stacktrace
+            echo "cmd=./gradlew" >> "$GITHUB_OUTPUT"
           else
-            gradle :app:testDebugUnitTest --stacktrace
+            echo "cmd=gradle" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build Debug APK
-        run: |
-          if [ -f gradlew ]; then
-            ./gradlew :app:assembleDebug --stacktrace
-          else
-            gradle :app:assembleDebug --stacktrace
-          fi
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleDebug --no-configuration-cache --stacktrace
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -69,6 +70,9 @@ jobs:
           name: workbuddy-proxy-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Run unit tests
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:testDebugUnitTest --no-configuration-cache --stacktrace
 
       - name: Check optional Release signing secrets
         id: release_check
@@ -93,11 +97,7 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         run: |
           echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-          if [ -f gradlew ]; then
-            ./gradlew :app:assembleRelease --stacktrace
-          else
-            gradle :app:assembleRelease --stacktrace
-          fi
+          ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleRelease --no-configuration-cache --stacktrace
 
       - name: Upload Release APK artifact
         if: steps.release_check.outputs.enabled == 'true'
