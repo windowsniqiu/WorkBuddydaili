@@ -229,6 +229,93 @@ class TokenParserAndPoolTest {
         assertEquals("120.5", UpstreamClient.formatCredits(120.50))
     }
 
+    @Test
+    fun protocolAdapter_forcesStreamNormalizesDeveloperAndLeadingSystem() {
+        val raw = """
+            {
+              "model": "deepseek-v3",
+              "stream": false,
+              "max_completion_tokens": 512,
+              "store": true,
+              "messages": [
+                {"role": "developer", "content": "be concise"},
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"}
+              ]
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val adapted = com.example.proxy.WorkBuddyProtocolAdapter.adaptRequest(
+            method = "POST",
+            incomingPath = "/v1/chat/completions",
+            query = null,
+            rawBody = raw,
+            rewriteV1ToV2 = true
+        )
+        assertEquals(com.example.proxy.ClientApiDialect.OPENAI_CHAT, adapted.dialect)
+        assertFalse(adapted.clientWantsStream)
+        assertEquals("/v2/chat/completions", adapted.targetPath)
+
+        val json = adapted.upstreamBody.toString(Charsets.UTF_8)
+        assertTrue(json.contains("\"stream\":true"))
+        assertTrue(json.contains("\"max_tokens\":512"))
+        assertFalse(json.contains("max_completion_tokens"))
+        assertFalse(json.contains("\"developer\""))
+        assertTrue(json.contains("\"role\":\"system\""))
+        assertTrue(json.contains("\"reasoning_content\":\"\""))
+        assertFalse(json.contains("\"store\""))
+
+        // Leading system message injected when first message is user
+        val userOnly = """{"model":"auto","messages":[{"role":"user","content":"ping"}]}""".toByteArray(Charsets.UTF_8)
+        val adaptedUserOnly = com.example.proxy.WorkBuddyProtocolAdapter.adaptRequest(
+            "POST", "/chat/completions", null, userOnly, true
+        )
+        val userOnlyJson = adaptedUserOnly.upstreamBody.toString(Charsets.UTF_8)
+        assertEquals("/v2/chat/completions", adaptedUserOnly.targetPath)
+        assertTrue(userOnlyJson.contains("\"role\":\"system\""))
+        assertTrue(userOnlyJson.indexOf("\"role\":\"system\"") < userOnlyJson.indexOf("\"role\":\"user\""))
+    }
+
+    @Test
+    fun protocolAdapter_aggregatesSseAndConvertsAnthropicAndResponses() {
+        val sse = """
+            data: {"id":"chatcmpl-123","model":"deepseek-v3","created":1735689600,"choices":[{"index":0,"delta":{"reasoning_content":"think "},"finish_reason":null}]}
+
+            data: {"id":"chatcmpl-123","model":"deepseek-v3","created":1735689600,"choices":[{"index":0,"delta":{"content":"hello "},"finish_reason":null}]}
+
+            data: {"id":"chatcmpl-123","model":"deepseek-v3","created":1735689600,"choices":[{"index":0,"delta":{"content":"world"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}
+
+            data: [DONE]
+        """.trimIndent()
+
+        val agg = com.example.proxy.WorkBuddyProtocolAdapter.aggregateSseStream(sse, "deepseek-v3")
+        assertEquals("hello world", agg.content)
+        assertEquals("think ", agg.reasoningContent)
+        assertEquals("stop", agg.finishReason)
+
+        val openAiJson = com.example.proxy.WorkBuddyProtocolAdapter.toOpenAiChatJson(agg)
+        assertTrue(openAiJson.contains("\"object\":\"chat.completion\""))
+        assertTrue(openAiJson.contains("hello world"))
+        assertTrue(openAiJson.contains("\"reasoning_content\":\"think \""))
+
+        val anthJson = com.example.proxy.WorkBuddyProtocolAdapter.toAnthropicMessageJson(agg)
+        assertTrue(anthJson.contains("\"type\":\"message\""))
+        assertTrue(anthJson.contains("\"type\":\"thinking\""))
+        assertTrue(anthJson.contains("\"stop_reason\":\"end_turn\""))
+
+        val respJson = com.example.proxy.WorkBuddyProtocolAdapter.toOpenAiResponsesJson(agg)
+        assertTrue(respJson.contains("\"object\":\"response\""))
+        assertTrue(respJson.contains("\"output_text\":\"hello world\""))
+    }
+
+    @Test
+    fun upstreamClient_resolvesBareHostDomain() {
+        val client = UpstreamClient()
+        val cfg = ProxyConfig(upstreamBaseUrl = "https://copilot.tencent.com")
+        val intlToken = makeToken(10, "intl").copy(domain = "www.workbuddy.ai")
+        assertEquals("https://www.workbuddy.ai", client.resolveBaseUrlForToken(intlToken, cfg))
+    }
+
     private fun makeToken(
         id: Long,
         label: String,

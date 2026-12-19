@@ -208,20 +208,27 @@ class UpstreamClient {
         builder.header("Authorization", "Bearer ${token.accessToken}")
         builder.header("User-Agent", effectiveUa)
         builder.header("X-Product", "SaaS")
+        builder.header("X-Requested-With", "XMLHttpRequest")
         if (domainHost.isNotBlank()) {
             builder.header("X-Domain", domainHost)
         }
         builder.header("X-IDE-Type", if (isIntl) "WorkBuddy" else "CLI")
         builder.header("X-IDE-Name", "WorkBuddy")
         builder.header("X-IDE-Version", ProxyConfig.CLIENT_VERSION)
-        if (includeAgentPurpose) {
-            builder.header("X-Agent-Purpose", "conversation")
-        }
         val reqId = incomingHeaders["x-request-id"]?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
         builder.header("X-Request-ID", reqId)
-        val convId = incomingHeaders["x-conversation-id"]?.takeIf { it.isNotBlank() }
-        if (convId != null) {
+        if (includeAgentPurpose) {
+            builder.header("X-Agent-Purpose", "conversation")
+            val convId = incomingHeaders["x-conversation-id"]?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString()
+            val convReqId = incomingHeaders["x-conversation-request-id"]?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString()
+            val convMsgId = incomingHeaders["x-conversation-message-id"]?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString()
             builder.header("X-Conversation-ID", convId)
+            builder.header("X-Conversation-Request-ID", convReqId)
+            builder.header("X-Conversation-Message-ID", convMsgId)
+            builder.header("Accept", "text/event-stream, application/json")
         }
         if (!token.uid.isNullOrBlank()) {
             builder.header("X-User-Id", token.uid)
@@ -797,12 +804,17 @@ class UpstreamClient {
         }
     }
 
-    private fun resolveBaseUrlForToken(token: TokenEntity, config: ProxyConfig): String {
-        val candidate = token.domain?.trim()?.trimEnd('/')
-        if (!candidate.isNullOrBlank() && (candidate.startsWith("https://") || candidate.startsWith("http://"))) {
+    fun resolveBaseUrlForToken(token: TokenEntity, config: ProxyConfig): String {
+        val raw = token.domain?.trim()?.trimEnd('/')
+        if (!raw.isNullOrBlank()) {
+            val candidate = if (raw.startsWith("https://") || raw.startsWith("http://")) {
+                raw
+            } else {
+                "https://${extractDomainHost(raw)}"
+            }
             return try {
                 val uri = URI(candidate)
-                if (!uri.host.isNullOrBlank()) candidate else config.normalizedUpstream
+                if (!uri.host.isNullOrBlank()) candidate.trimEnd('/') else config.normalizedUpstream
             } catch (_: Exception) {
                 config.normalizedUpstream
             }
@@ -859,7 +871,10 @@ class UpstreamClient {
             "origin",
             "referer",
             "http-referer",
-            "x-title"
+            "x-title",
+            "anthropic-version",
+            "anthropic-beta",
+            "x-api-key"
         )
     }
 }

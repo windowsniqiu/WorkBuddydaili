@@ -175,7 +175,7 @@ class LocalProxyServer(
                             body = ByteArray(0),
                             extraHeaders = mapOf(
                                 "Access-Control-Allow-Origin" to "*",
-                                "Access-Control-Allow-Headers" to "Authorization, Content-Type",
+                                "Access-Control-Allow-Headers" to "Authorization, Content-Type, X-API-Key, Anthropic-Version, Anthropic-Beta, X-Conversation-ID, X-Request-ID",
                                 "Access-Control-Allow-Methods" to "GET, POST, OPTIONS"
                             )
                         )
@@ -571,11 +571,22 @@ class LocalProxyServer(
             return
         }
 
-        val targetPathWithQuery = upstreamClient.mapTargetPath(
+        val adapted = WorkBuddyProtocolAdapter.adaptRequest(
+            method = request.method,
             incomingPath = request.path,
             query = request.query,
+            rawBody = request.body,
             rewriteV1ToV2 = config.rewriteV1ToV2
         )
+        val targetPathWithQuery = adapted.targetPath
+        val forwardBody = adapted.upstreamBody
+        val forwardHeaders = if (adapted.dialect != ClientApiDialect.PASSTHROUGH) {
+            LinkedHashMap(request.headers).apply {
+                put("content-type", "application/json; charset=utf-8")
+            }
+        } else {
+            request.headers
+        }
 
         val triedIds = mutableSetOf<Long>()
         val maxAttempts = config.maxRetryAttempts.coerceIn(1, 8)
@@ -602,8 +613,8 @@ class LocalProxyServer(
                 upstreamClient.forwardRequest(
                     method = request.method,
                     targetPathWithQuery = targetPathWithQuery,
-                    incomingHeaders = request.headers,
-                    bodyBytes = request.body,
+                    incomingHeaders = forwardHeaders,
+                    bodyBytes = forwardBody,
                     token = token,
                     config = config
                 ).use { upstreamResp ->
@@ -614,13 +625,57 @@ class LocalProxyServer(
                     val shouldRetry = (code == 401 || code == 403 || code == 429 || code >= 500) && attempt < maxAttempts
 
                     if (code in 200..299) {
-                        poolManager.recordTokenSuccess(token.id, code, latency)
-                        poolManager.recordRequestCompleted(success = true, latencyMs = System.currentTimeMillis() - startMs)
-
                         val isSse = contentType.contains("text/event-stream", ignoreCase = true)
-                        if (isSse) {
+                        if (adapted.dialect != ClientApiDialect.PASSTHROUGH && !isSse) {
+                            val rawBytes = upstreamResp.body?.bytes() ?: ByteArray(0)
+                            val rawText = rawBytes.toString(Charsets.UTF_8)
+                            val wrappedErr = detectWrappedUpstreamError(rawText)
+                            if (wrappedErr != null) {
+                                val totalLatency = System.currentTimeMillis() - startMs
+                                poolManager.recordRequestCompleted(success = false, latencyMs = totalLatency)
+                                writeResponse(output, 400, "Bad Request", "application/json; charset=utf-8", rawBytes, corsForProxy = true)
+                                poolManager.emitLog(
+                                    ProxyLogEntity(
+                                        level = LogLevel.WARN,
+                                        category = "PROXY",
+                                        method = request.method,
+                                        path = request.path,
+                                        statusCode = 400,
+                                        latencyMs = totalLatency,
+                                        tokenLabel = token.label,
+                                        attemptCount = attempt,
+                                        clientIp = clientIp,
+                                        message = "上游返回业务错误 · $wrappedErr"
+                                    )
+                                )
+                                return
+                            }
+                            poolManager.recordTokenSuccess(token.id, code, latency)
+                            poolManager.recordRequestCompleted(success = true, latencyMs = System.currentTimeMillis() - startMs)
+                            writeAdaptedNonStreamBody(output, adapted, rawText, contentType, upstreamResp.message.ifBlank { "OK" })
+                        } else if (adapted.dialect != ClientApiDialect.PASSTHROUGH && !adapted.clientWantsStream) {
+                            // Upstream streamed SSE because we forced stream=true; aggregate into JSON for client
+                            val sseText = upstreamResp.body?.string().orEmpty()
+                            val agg = WorkBuddyProtocolAdapter.aggregateSseStream(sseText, adapted.requestedModel)
+                            val outJson = when (adapted.dialect) {
+                                ClientApiDialect.ANTHROPIC_MESSAGES -> WorkBuddyProtocolAdapter.toAnthropicMessageJson(agg)
+                                ClientApiDialect.OPENAI_RESPONSES -> WorkBuddyProtocolAdapter.toOpenAiResponsesJson(agg)
+                                else -> WorkBuddyProtocolAdapter.toOpenAiChatJson(agg)
+                            }
+                            poolManager.recordTokenSuccess(token.id, code, latency)
+                            poolManager.recordRequestCompleted(success = true, latencyMs = System.currentTimeMillis() - startMs)
+                            writeResponse(output, 200, "OK", "application/json; charset=utf-8", outJson.toByteArray(Charsets.UTF_8), corsForProxy = true)
+                        } else if (adapted.dialect == ClientApiDialect.ANTHROPIC_MESSAGES && adapted.clientWantsStream) {
+                            poolManager.recordTokenSuccess(token.id, code, latency)
+                            poolManager.recordRequestCompleted(success = true, latencyMs = System.currentTimeMillis() - startMs)
+                            WorkBuddyProtocolAdapter.streamOpenAiSseAsAnthropic(output, upstreamResp.body?.byteStream(), adapted.requestedModel)
+                        } else if (isSse) {
+                            poolManager.recordTokenSuccess(token.id, code, latency)
+                            poolManager.recordRequestCompleted(success = true, latencyMs = System.currentTimeMillis() - startMs)
                             streamUpstreamSse(output, code, upstreamResp.message.ifBlank { "OK" }, contentType, upstreamResp.body?.byteStream())
                         } else {
+                            poolManager.recordTokenSuccess(token.id, code, latency)
+                            poolManager.recordRequestCompleted(success = true, latencyMs = System.currentTimeMillis() - startMs)
                             val bytes = upstreamResp.body?.bytes() ?: ByteArray(0)
                             writeResponse(output, code, upstreamResp.message.ifBlank { "OK" }, contentType, bytes, corsForProxy = true)
                         }
@@ -635,7 +690,7 @@ class LocalProxyServer(
                                 tokenLabel = token.label,
                                 attemptCount = attempt,
                                 clientIp = clientIp,
-                                message = if (isSse) "SSE 流式转发完成" else "转发成功"
+                                message = if (adapted.clientWantsStream && isSse) "SSE 流式转发完成" else "转发成功"
                             )
                         )
                         return
@@ -656,8 +711,8 @@ class LocalProxyServer(
                             upstreamClient.forwardRequest(
                                 method = request.method,
                                 targetPathWithQuery = targetPathWithQuery,
-                                incomingHeaders = request.headers,
-                                bodyBytes = request.body,
+                                incomingHeaders = forwardHeaders,
+                                bodyBytes = forwardBody,
                                 token = refreshed,
                                 config = config
                             ).use { retryResp ->
@@ -667,7 +722,17 @@ class LocalProxyServer(
                                     poolManager.recordTokenSuccess(refreshed.id, retryCode, System.currentTimeMillis() - attemptStart)
                                     poolManager.recordRequestCompleted(success = true, latencyMs = System.currentTimeMillis() - startMs)
                                     val isSse = retryCt.contains("text/event-stream", ignoreCase = true)
-                                    if (isSse) {
+                                    if (adapted.dialect != ClientApiDialect.PASSTHROUGH && isSse && !adapted.clientWantsStream) {
+                                        val agg = WorkBuddyProtocolAdapter.aggregateSseStream(retryResp.body?.string().orEmpty(), adapted.requestedModel)
+                                        val outJson = when (adapted.dialect) {
+                                            ClientApiDialect.ANTHROPIC_MESSAGES -> WorkBuddyProtocolAdapter.toAnthropicMessageJson(agg)
+                                            ClientApiDialect.OPENAI_RESPONSES -> WorkBuddyProtocolAdapter.toOpenAiResponsesJson(agg)
+                                            else -> WorkBuddyProtocolAdapter.toOpenAiChatJson(agg)
+                                        }
+                                        writeResponse(output, 200, "OK", "application/json; charset=utf-8", outJson.toByteArray(Charsets.UTF_8), corsForProxy = true)
+                                    } else if (adapted.dialect == ClientApiDialect.ANTHROPIC_MESSAGES && isSse && adapted.clientWantsStream) {
+                                        WorkBuddyProtocolAdapter.streamOpenAiSseAsAnthropic(output, retryResp.body?.byteStream(), adapted.requestedModel)
+                                    } else if (isSse) {
                                         streamUpstreamSse(output, retryCode, retryResp.message.ifBlank { "OK" }, retryCt, retryResp.body?.byteStream())
                                     } else {
                                         writeResponse(output, retryCode, retryResp.message.ifBlank { "OK" }, retryCt, retryResp.body?.bytes() ?: ByteArray(0), corsForProxy = true)
@@ -692,13 +757,19 @@ class LocalProxyServer(
                         }
                     }
 
-                    val failoverAllowed = poolManager.recordTokenFailure(
-                        tokenId = token.id,
-                        statusCode = code,
-                        latencyMs = latency,
-                        errorMessage = errorSnippet.ifBlank { "HTTP $code" },
-                        config = config
-                    )
+                    // Do not penalize healthy tokens for client-side parameter/format errors (400/422)
+                    val isClientValidationError = code == 400 || code == 422
+                    val failoverAllowed = if (isClientValidationError) {
+                        false
+                    } else {
+                        poolManager.recordTokenFailure(
+                            tokenId = token.id,
+                            statusCode = code,
+                            latencyMs = latency,
+                            errorMessage = errorSnippet.ifBlank { "HTTP $code" },
+                            config = config
+                        )
+                    }
 
                     lastStatus = code
                     lastContentType = contentType
@@ -720,7 +791,7 @@ class LocalProxyServer(
                                 attemptCount = attempt,
                                 clientIp = clientIp,
                                 message = if (errorSnippet.isNotBlank()) {
-                                    "上游返回 HTTP $code · ${errorSnippet.take(140)}"
+                                    "上游返回 HTTP $code · ${errorSnippet.take(160)}"
                                 } else {
                                     "上游返回 HTTP $code"
                                 }
@@ -776,6 +847,7 @@ class LocalProxyServer(
             append("HTTP/1.1 $statusCode $statusText\r\n")
             append("Content-Type: $contentType\r\n")
             append("Cache-Control: no-cache\r\n")
+            append("X-Accel-Buffering: no\r\n")
             append("Connection: close\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
             append("\r\n")
@@ -790,6 +862,73 @@ class LocalProxyServer(
                 output.write(buffer, 0, read)
                 output.flush()
             }
+        }
+    }
+
+    private fun writeAdaptedNonStreamBody(
+        output: OutputStream,
+        adapted: AdaptedChatRequest,
+        rawText: String,
+        contentType: String,
+        statusText: String
+    ) {
+        if (adapted.dialect == ClientApiDialect.OPENAI_CHAT || adapted.dialect == ClientApiDialect.PASSTHROUGH) {
+            writeResponse(output, 200, statusText, contentType, rawText.toByteArray(Charsets.UTF_8), corsForProxy = true)
+            return
+        }
+        val agg = try {
+            val obj = anyAdapter.fromJson(rawText) as? Map<*, *>
+            val choice = (obj?.get("choices") as? List<*>)?.firstOrNull() as? Map<*, *>
+            val msg = choice?.get("message") as? Map<*, *>
+            val content = msg?.get("content")?.toString().orEmpty()
+            val reasoning = msg?.get("reasoning_content")?.toString().orEmpty()
+            val finish = choice?.get("finish_reason")?.toString() ?: "stop"
+            val usage = (obj?.get("usage") as? Map<*, *>)?.entries?.associate { (k, v) -> k.toString() to v }
+            AggregatedChatCompletion(
+                id = obj?.get("id")?.toString() ?: "chatcmpl-${java.util.UUID.randomUUID().toString().take(16)}",
+                model = obj?.get("model")?.toString() ?: adapted.requestedModel,
+                created = (obj?.get("created") as? Number)?.toLong() ?: (System.currentTimeMillis() / 1000L),
+                content = content,
+                reasoningContent = reasoning,
+                toolCalls = emptyList(),
+                finishReason = finish,
+                usage = usage
+            )
+        } catch (_: Exception) {
+            writeResponse(output, 200, statusText, contentType, rawText.toByteArray(Charsets.UTF_8), corsForProxy = true)
+            return
+        }
+        val converted = when (adapted.dialect) {
+            ClientApiDialect.ANTHROPIC_MESSAGES -> WorkBuddyProtocolAdapter.toAnthropicMessageJson(agg)
+            ClientApiDialect.OPENAI_RESPONSES -> WorkBuddyProtocolAdapter.toOpenAiResponsesJson(agg)
+            else -> rawText
+        }
+        writeResponse(output, 200, "OK", "application/json; charset=utf-8", converted.toByteArray(Charsets.UTF_8), corsForProxy = true)
+    }
+
+    private fun detectWrappedUpstreamError(bodyText: String): String? {
+        val trimmed = bodyText.trim()
+        if (!trimmed.startsWith("{")) return null
+        return try {
+            val map = anyAdapter.fromJson(trimmed) as? Map<*, *> ?: return null
+            if (map.containsKey("choices")) return null
+            val codeNum = when (val c = map["code"]) {
+                is Number -> c.toInt()
+                is String -> c.toIntOrNull()
+                else -> null
+            }
+            val errObj = map["error"]
+            if (codeNum != null && codeNum != 0 && codeNum != 200) {
+                val msg = (map["message"] ?: map["msg"] ?: "").toString().take(140)
+                return "code=$codeNum ${msg.ifBlank { "" }}".trim()
+            }
+            if (errObj is Map<*, *>) {
+                val msg = (errObj["message"] ?: errObj["code"] ?: "error").toString().take(140)
+                return msg
+            }
+            null
+        } catch (_: Exception) {
+            null
         }
     }
 
