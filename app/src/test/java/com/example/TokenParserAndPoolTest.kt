@@ -149,6 +149,19 @@ class TokenParserAndPoolTest {
         assertEquals("u_77", tok.uid)
     }
 
+    @Test
+    fun upstreamClient_extractsModelsFromMultipleSchemas() {
+        val client = UpstreamClient()
+        val openAiJson = """{"object":"list","data":[{"id":"deepseek-v3","object":"model"},{"id":"glm-5"}]}"""
+        assertEquals(listOf("deepseek-v3", "glm-5"), client.extractModelIdsFromJson(openAiJson))
+
+        val nestedJson = """{"code":0,"data":{"models":[{"name":"kimi-k2.5"},{"modelId":"hy3"}]}}"""
+        assertEquals(listOf("kimi-k2.5", "hy3"), client.extractModelIdsFromJson(nestedJson))
+
+        assertTrue(client.extractModelIdsFromJson("not-json").isEmpty())
+        assertTrue(UpstreamClient.DEFAULT_WORKBUDDY_MODELS.contains("deepseek-v3"))
+    }
+
     private fun makeToken(
         id: Long,
         label: String,

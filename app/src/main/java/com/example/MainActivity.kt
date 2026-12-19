@@ -54,11 +54,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ThemeMode
 import com.example.proxy.ProxyRuntime
 import com.example.ui.MainViewModel
+import com.example.ui.components.AutoFitText
 import com.example.ui.components.BrowserLoginDialog
 import com.example.ui.components.PasteImportDialog
 import com.example.ui.screens.ConsoleScreen
@@ -219,7 +221,14 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
                                         contentDescription = stringResource(tab.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(tab.labelRes), maxLines = 1) },
+                                label = {
+                                    AutoFitText(
+                                        text = stringResource(tab.labelRes),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxFontSize = 12.sp,
+                                        minFontSize = 9.5.sp
+                                    )
+                                },
                                 modifier = Modifier.testTag("nav_${tab.route}")
                             )
                         }
@@ -245,7 +254,14 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
                                         contentDescription = stringResource(tab.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(tab.labelRes), maxLines = 1) },
+                                label = {
+                                    AutoFitText(
+                                        text = stringResource(tab.labelRes),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxFontSize = 12.sp,
+                                        minFontSize = 9.5.sp
+                                    )
+                                },
                                 modifier = Modifier.testTag("rail_${tab.route}")
                             )
                         }

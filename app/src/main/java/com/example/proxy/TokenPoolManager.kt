@@ -518,7 +518,7 @@ class TokenPoolManager(
                 level = if (outcome.ok) LogLevel.INFO else LogLevel.WARN,
                 category = "TOKEN",
                 method = "GET",
-                path = config.healthProbePath,
+                path = outcome.matchedPath.ifBlank { config.healthProbePath },
                 statusCode = outcome.statusCode,
                 latencyMs = outcome.latencyMs,
                 tokenLabel = token.label,

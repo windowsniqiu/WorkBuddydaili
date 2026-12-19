@@ -520,6 +520,16 @@ class LocalProxyServer(
             }
         }
 
+        // Serve OpenAI-compatible /v1/models (queries upstream first, falls back to built-in catalog on 404)
+        if (request.method == "GET" && isModelsListPath(request.path)) {
+            handleModelsList(request, output, config, clientIp, startMs)
+            return
+        }
+        if (request.method == "GET" && isSingleModelPath(request.path)) {
+            handleSingleModel(request, output, config, clientIp, startMs)
+            return
+        }
+
         val targetPathWithQuery = upstreamClient.mapTargetPath(
             incomingPath = request.path,
             query = request.query,
@@ -690,11 +700,130 @@ class LocalProxyServer(
         }
     }
 
+    private fun isModelsListPath(path: String): Boolean {
+        val normalized = path.trimEnd('/')
+        return normalized == "/v1/models" || normalized == "/v2/models" || normalized == "/models"
+    }
+
+    private fun isSingleModelPath(path: String): Boolean {
+        return path.startsWith("/v1/models/") || path.startsWith("/v2/models/") || path.startsWith("/models/")
+    }
+
+    private fun extractRequestedModelId(path: String): String {
+        return when {
+            path.startsWith("/v1/models/") -> path.removePrefix("/v1/models/")
+            path.startsWith("/v2/models/") -> path.removePrefix("/v2/models/")
+            path.startsWith("/models/") -> path.removePrefix("/models/")
+            else -> ""
+        }.trim('/')
+    }
+
+    private suspend fun handleModelsList(
+        request: HttpRequestData,
+        output: OutputStream,
+        config: ProxyConfig,
+        clientIp: String,
+        startMs: Long
+    ) {
+        val token = poolManager.selectNextToken()
+        val catalog = upstreamClient.fetchModels(token, config)
+        val createdTs = 1735689600L
+        val data = catalog.modelIds.map { id ->
+            mapOf(
+                "id" to id,
+                "object" to "model",
+                "created" to createdTs,
+                "owned_by" to "workbuddy"
+            )
+        }
+        val latency = System.currentTimeMillis() - startMs
+        poolManager.recordRequestCompleted(success = true, latencyMs = latency)
+        writeJson(
+            output = output,
+            statusCode = 200,
+            data = mapOf("object" to "list", "data" to data),
+            corsForProxy = true
+        )
+        poolManager.emitLog(
+            ProxyLogEntity(
+                level = LogLevel.INFO,
+                category = "PROXY",
+                method = request.method,
+                path = request.path,
+                statusCode = 200,
+                latencyMs = latency,
+                tokenLabel = token?.label.orEmpty(),
+                clientIp = clientIp,
+                message = if (catalog.source == "builtin") {
+                    "返回内置模型列表（${catalog.modelIds.size} 个）"
+                } else {
+                    "返回上游模型列表（${catalog.modelIds.size} 个 · ${catalog.source}）"
+                }
+            )
+        )
+    }
+
+    private suspend fun handleSingleModel(
+        request: HttpRequestData,
+        output: OutputStream,
+        config: ProxyConfig,
+        clientIp: String,
+        startMs: Long
+    ) {
+        val requestedId = extractRequestedModelId(request.path)
+        val token = poolManager.selectNextToken()
+        val catalog = upstreamClient.fetchModels(token, config)
+        val matched = catalog.modelIds.firstOrNull { it == requestedId }
+        val latency = System.currentTimeMillis() - startMs
+        if (matched != null) {
+            poolManager.recordRequestCompleted(success = true, latencyMs = latency)
+            writeJson(
+                output = output,
+                statusCode = 200,
+                data = mapOf(
+                    "id" to matched,
+                    "object" to "model",
+                    "created" to 1735689600L,
+                    "owned_by" to "workbuddy"
+                ),
+                corsForProxy = true
+            )
+        } else {
+            poolManager.recordRequestCompleted(success = false, latencyMs = latency)
+            writeJson(
+                output = output,
+                statusCode = 404,
+                data = mapOf(
+                    "error" to mapOf(
+                        "message" to "The model '$requestedId' does not exist",
+                        "type" to "invalid_request_error",
+                        "code" to "model_not_found"
+                    )
+                ),
+                corsForProxy = true
+            )
+        }
+        poolManager.emitLog(
+            ProxyLogEntity(
+                level = if (matched != null) LogLevel.INFO else LogLevel.WARN,
+                category = "PROXY",
+                method = request.method,
+                path = request.path,
+                statusCode = if (matched != null) 200 else 404,
+                latencyMs = latency,
+                tokenLabel = token?.label.orEmpty(),
+                clientIp = clientIp,
+                message = if (matched != null) "查询模型信息：$matched" else "未找到模型：$requestedId"
+            )
+        )
+    }
+
     private fun writeJson(
         output: OutputStream,
         statusCode: Int,
         data: Map<String, Any?>,
-        noStore: Boolean = false
+        noStore: Boolean = false,
+        corsForProxy: Boolean = false
     ) {
         val json = anyAdapter.toJson(data)
         val statusText = when (statusCode) {
@@ -716,7 +845,8 @@ class LocalProxyServer(
             statusText = statusText,
             contentType = "application/json; charset=utf-8",
             body = json.toByteArray(Charsets.UTF_8),
-            extraHeaders = extra
+            extraHeaders = extra,
+            corsForProxy = corsForProxy
         )
     }
 

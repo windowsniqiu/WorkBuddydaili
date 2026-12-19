@@ -2,6 +2,7 @@ package com.example.proxy
 
 import com.example.data.ProxyConfig
 import com.example.data.TokenEntity
+import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -18,10 +19,19 @@ data class UpstreamProbeOutcome(
     val ok: Boolean,
     val statusCode: Int,
     val latencyMs: Long,
-    val message: String
+    val message: String,
+    val matchedPath: String = ""
+)
+
+data class ModelCatalogResult(
+    val modelIds: List<String>,
+    val source: String // "upstream" or "builtin"
 )
 
 class UpstreamClient {
+
+    private val moshi = Moshi.Builder().build()
+    private val anyAdapter = moshi.adapter(Any::class.java)
 
     @Volatile
     private var currentTimeoutSec: Int = 120
@@ -151,52 +161,265 @@ class UpstreamClient {
         getClient(config.requestTimeoutSeconds).newCall(reqBuilder.build()).execute()
     }
 
+    /**
+     * Probes token validity using the configured path first, and automatically falls back across
+     * real WorkBuddy / CodeBuddy endpoints when the upstream returns HTTP 404/405.
+     */
     suspend fun probeToken(token: TokenEntity, config: ProxyConfig): UpstreamProbeOutcome =
         withContext(Dispatchers.IO) {
             val startMs = System.currentTimeMillis()
-            try {
-                val baseUrl = resolveBaseUrlForToken(token, config)
-                val validationError = validateUpstreamUrl(baseUrl, config.port)
-                if (validationError != null) {
-                    return@withContext UpstreamProbeOutcome(false, 0, 0L, validationError)
-                }
-                val probePath = config.healthProbePath.trim().let {
-                    if (it.startsWith("/")) it else "/$it"
-                }
-                val req = Request.Builder()
-                    .url("$baseUrl$probePath")
-                    .get()
-                    .header("Authorization", "Bearer ${token.accessToken}")
-                    .header("Accept", "application/json")
-                    .apply {
-                        if (!token.uid.isNullOrBlank()) header("X-User-Id", token.uid)
-                        if (config.customUserAgent.isNotBlank()) header("User-Agent", config.customUserAgent)
-                    }
-                    .build()
+            val baseUrl = resolveBaseUrlForToken(token, config)
+            val validationError = validateUpstreamUrl(baseUrl, config.port)
+            if (validationError != null) {
+                return@withContext UpstreamProbeOutcome(false, 0, 0L, validationError)
+            }
 
-                getClient(15).newCall(req).execute().use { resp ->
-                    val latency = System.currentTimeMillis() - startMs
-                    val code = resp.code
-                    val ok = code in 200..299
-                    val msg = when {
-                        ok -> "可用 (HTTP $code)"
-                        code == 401 || code == 403 -> "鉴权失败 (HTTP $code)，可能已失效"
-                        code == 429 -> "触发限流 (HTTP 429)"
-                        code == 404 -> "探测路径不存在 (HTTP 404)，可在设置中调整探测路径"
-                        else -> "异常响应 (HTTP $code)"
+            val configuredPath = config.healthProbePath.trim().let {
+                if (it.isBlank()) "/v2/models" else if (it.startsWith("/")) it else "/$it"
+            }
+
+            val candidates = buildList {
+                add(configuredPath to "GET")
+                add("/v2/models" to "GET")
+                add("/v1/models" to "GET")
+                add("/v2/billing/meter/get-user-resource" to "POST")
+                add("/v2/billing/meter/get-user-resource" to "GET")
+                add("/v3/config" to "GET")
+            }.distinct()
+
+            val http = getClient(15)
+            val emptyJsonBody = "{}".toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+            var lastStatus = 404
+            var lastPath = configuredPath
+            var networkException: Exception? = null
+
+            for ((path, method) in candidates) {
+                lastPath = path
+                try {
+                    val req = Request.Builder()
+                        .url("$baseUrl$path")
+                        .method(method, if (method == "POST") emptyJsonBody else null)
+                        .header("Authorization", "Bearer ${token.accessToken}")
+                        .header("Accept", "application/json")
+                        .header("Accept-Encoding", "identity")
+                        .apply {
+                            if (!token.uid.isNullOrBlank()) header("X-User-Id", token.uid)
+                            if (!token.enterpriseId.isNullOrBlank()) header("X-Enterprise-Id", token.enterpriseId)
+                            val domainHeader = token.domain?.takeIf { it.isNotBlank() }
+                                ?: config.defaultDomain.takeIf { it.isNotBlank() }
+                            if (domainHeader != null) header("X-Domain", domainHeader)
+                            if (config.customUserAgent.isNotBlank()) header("User-Agent", config.customUserAgent)
+                        }
+                        .build()
+
+                    http.newCall(req).execute().use { resp ->
+                        val latency = System.currentTimeMillis() - startMs
+                        val code = resp.code
+                        lastStatus = code
+                        if (code == 404 || code == 405) {
+                            return@use
+                        }
+                        if (code == 401 || code == 403) {
+                            return@withContext UpstreamProbeOutcome(
+                                ok = false,
+                                statusCode = code,
+                                latencyMs = latency,
+                                message = "鉴权失败 (HTTP $code)，Token 可能已失效",
+                                matchedPath = path
+                            )
+                        }
+                        if (code == 429) {
+                            return@withContext UpstreamProbeOutcome(
+                                ok = false,
+                                statusCode = 429,
+                                latencyMs = latency,
+                                message = "触发限流 (HTTP 429)",
+                                matchedPath = path
+                            )
+                        }
+                        if (code in 200..299) {
+                            val bodyText = resp.body?.string().orEmpty()
+                            val authErr = detectJsonAuthError(bodyText)
+                            if (authErr != null) {
+                                return@withContext UpstreamProbeOutcome(
+                                    ok = false,
+                                    statusCode = 401,
+                                    latencyMs = latency,
+                                    message = "鉴权失败：$authErr",
+                                    matchedPath = path
+                                )
+                            }
+                            return@withContext UpstreamProbeOutcome(
+                                ok = true,
+                                statusCode = code,
+                                latencyMs = latency,
+                                message = "可用 (HTTP $code · $path)",
+                                matchedPath = path
+                            )
+                        }
+                        return@withContext UpstreamProbeOutcome(
+                            ok = false,
+                            statusCode = code,
+                            latencyMs = latency,
+                            message = "异常响应 (HTTP $code · $path)",
+                            matchedPath = path
+                        )
                     }
-                    UpstreamProbeOutcome(ok, code, latency, msg)
+                } catch (e: Exception) {
+                    networkException = e
+                    break
                 }
-            } catch (e: Exception) {
-                val latency = System.currentTimeMillis() - startMs
-                UpstreamProbeOutcome(
+            }
+
+            val latency = System.currentTimeMillis() - startMs
+            if (networkException != null) {
+                return@withContext UpstreamProbeOutcome(
                     ok = false,
                     statusCode = 0,
                     latencyMs = latency,
-                    message = "连接失败：${e.javaClass.simpleName}"
+                    message = "连接失败：${networkException.javaClass.simpleName}",
+                    matchedPath = lastPath
                 )
             }
+            UpstreamProbeOutcome(
+                ok = false,
+                statusCode = lastStatus,
+                latencyMs = latency,
+                message = "未找到可用探测路径 (HTTP $lastStatus)，不影响实际对话转发",
+                matchedPath = lastPath
+            )
         }
+
+    /**
+     * Fetches the available model list from upstream if supported, and falls back to the built-in
+     * WorkBuddy / CodeBuddy model catalog so OpenAI-compatible clients never fail with 404.
+     */
+    suspend fun fetchModels(token: TokenEntity?, config: ProxyConfig): ModelCatalogResult =
+        withContext(Dispatchers.IO) {
+            if (token != null) {
+                val baseUrl = resolveBaseUrlForToken(token, config)
+                if (validateUpstreamUrl(baseUrl, config.port) == null) {
+                    val candidates = listOf("/v2/models", "/v1/models", "/v3/config")
+                    val http = getClient(15)
+                    for (path in candidates) {
+                        try {
+                            val req = Request.Builder()
+                                .url("$baseUrl$path")
+                                .get()
+                                .header("Authorization", "Bearer ${token.accessToken}")
+                                .header("Accept", "application/json")
+                                .header("Accept-Encoding", "identity")
+                                .apply {
+                                    if (!token.uid.isNullOrBlank()) header("X-User-Id", token.uid)
+                                    if (!token.enterpriseId.isNullOrBlank()) header("X-Enterprise-Id", token.enterpriseId)
+                                    val domainHeader = token.domain?.takeIf { it.isNotBlank() }
+                                        ?: config.defaultDomain.takeIf { it.isNotBlank() }
+                                    if (domainHeader != null) header("X-Domain", domainHeader)
+                                    if (config.customUserAgent.isNotBlank()) header("User-Agent", config.customUserAgent)
+                                }
+                                .build()
+                            http.newCall(req).execute().use { resp ->
+                                if (resp.code in 200..299) {
+                                    val bodyText = resp.body?.string().orEmpty()
+                                    val extracted = extractModelIdsFromJson(bodyText)
+                                    if (extracted.isNotEmpty()) {
+                                        return@withContext ModelCatalogResult(
+                                            modelIds = extracted,
+                                            source = "upstream:$path"
+                                        )
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                            // Continue to next candidate or fallback catalog
+                        }
+                    }
+                }
+            }
+            ModelCatalogResult(
+                modelIds = DEFAULT_WORKBUDDY_MODELS,
+                source = "builtin"
+            )
+        }
+
+    fun extractModelIdsFromJson(jsonText: String): List<String> {
+        val trimmed = jsonText.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        return try {
+            val root = anyAdapter.fromJson(trimmed) ?: return emptyList()
+            val out = LinkedHashSet<String>()
+            collectModelIds(root, out)
+            out.toList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun collectModelIds(node: Any?, out: MutableSet<String>) {
+        when (node) {
+            is Map<*, *> -> {
+                val data = node["data"]
+                val models = node["models"]
+                when {
+                    data is List<*> -> collectModelList(data, out)
+                    data is Map<*, *> -> {
+                        val nestedModels = data["models"]
+                        if (nestedModels is List<*>) {
+                            collectModelList(nestedModels, out)
+                        }
+                        val nestedList = data["list"]
+                        if (nestedList is List<*>) {
+                            collectModelList(nestedList, out)
+                        }
+                    }
+                }
+                if (models is List<*>) {
+                    collectModelList(models, out)
+                }
+            }
+            is List<*> -> collectModelList(node, out)
+        }
+    }
+
+    private fun collectModelList(list: List<*>, out: MutableSet<String>) {
+        for (item in list) {
+            when (item) {
+                is String -> {
+                    val s = item.trim()
+                    if (s.isNotEmpty() && s.length <= 120) out.add(s)
+                }
+                is Map<*, *> -> {
+                    val candidate = (item["id"] ?: item["model"] ?: item["modelId"] ?: item["name"])?.toString()?.trim()
+                    if (!candidate.isNullOrEmpty() && candidate.length <= 120 && !candidate.contains(' ')) {
+                        out.add(candidate)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun detectJsonAuthError(bodyText: String): String? {
+        val trimmed = bodyText.trim()
+        if (!trimmed.startsWith("{")) return null
+        return try {
+            val map = anyAdapter.fromJson(trimmed) as? Map<*, *> ?: return null
+            val codeNum = (map["code"] as? Number)?.toInt()
+            val msg = (map["message"] ?: map["msg"] ?: "").toString()
+            val lowerMsg = msg.lowercase()
+            when {
+                codeNum == 401 || codeNum == 403 || codeNum == 10001 || codeNum == 10003 -> {
+                    msg.ifBlank { "code=$codeNum" }
+                }
+                codeNum != null && codeNum != 0 &&
+                    (lowerMsg.contains("unauthorized") || lowerMsg.contains("invalid token") || lowerMsg.contains("expired")) -> {
+                    msg.ifBlank { "code=$codeNum" }
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private fun resolveBaseUrlForToken(token: TokenEntity, config: ProxyConfig): String {
         val candidate = token.domain?.trim()?.trimEnd('/')
@@ -212,6 +435,24 @@ class UpstreamClient {
     }
 
     companion object {
+        val DEFAULT_WORKBUDDY_MODELS: List<String> = listOf(
+            "auto",
+            "deepseek-v3",
+            "deepseek-v3.2",
+            "deepseek-v4-pro",
+            "deepseek-v4-flash",
+            "glm-5",
+            "glm-5-turbo",
+            "glm-5.1",
+            "kimi-k2.5",
+            "kimi-k2.6",
+            "kimi-k2.7-code",
+            "minimax-m2.5",
+            "minimax-m2.7",
+            "hy3",
+            "hy3-preview"
+        )
+
         private val STRIPPED_REQUEST_HEADERS = setOf(
             "host",
             "authorization",

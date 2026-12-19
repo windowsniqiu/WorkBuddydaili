@@ -48,9 +48,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ProxyConfig
 import com.example.data.ThemeMode
+import com.example.ui.components.AutoFitText
 import com.example.ui.components.EndpointCopyRow
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.AppTheme
@@ -126,7 +128,13 @@ fun SettingsScreen(
                             FilterChip(
                                 selected = config.themeMode == mode,
                                 onClick = { onSetThemeMode(mode) },
-                                label = { Text(mode.labelZh) },
+                                label = {
+                                    AutoFitText(
+                                        text = mode.labelZh,
+                                        maxFontSize = 13.sp,
+                                        minFontSize = 10.sp
+                                    )
+                                },
                                 modifier = Modifier.testTag("theme_mode_${mode.name.lowercase()}")
                             )
                         }
@@ -195,7 +203,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = probePath,
                         onValueChange = { probePath = it },
-                        label = { Text("健康检测路径") },
+                        label = { Text("健康检测路径（404 自动回退）") },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                         modifier = Modifier.fillMaxWidth()
@@ -379,7 +387,7 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("保存设置")
+                    AutoFitText(text = "保存设置", maxFontSize = 14.sp, minFontSize = 11.sp)
                 }
             }
 

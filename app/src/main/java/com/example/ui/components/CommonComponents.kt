@@ -49,14 +49,58 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.PaddingValues
 import com.example.R
 import com.example.data.TokenStatus
 import com.example.ui.theme.AppTheme
 import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.delay
+
+val CompactButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+
+/**
+ * Single-line text that automatically shrinks down to [minFontSize] when constrained,
+ * preventing clipped or wrapped button labels on narrow screens or larger system font scales.
+ */
+@Composable
+fun AutoFitText(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+    style: TextStyle = MaterialTheme.typography.labelLarge,
+    maxFontSize: TextUnit = style.fontSize.takeIf { it != TextUnit.Unspecified } ?: 13.sp,
+    minFontSize: TextUnit = 9.5.sp,
+    textAlign: TextAlign? = null,
+    maxLines: Int = 1
+) {
+    var currentSize by remember(text, maxFontSize) { mutableStateOf(maxFontSize) }
+
+    Text(
+        text = text,
+        modifier = modifier,
+        color = color,
+        style = style.copy(fontSize = currentSize, lineHeight = currentSize * 1.25f),
+        maxLines = maxLines,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = textAlign,
+        onTextLayout = { result ->
+            if (result.didOverflowWidth && currentSize > minFontSize) {
+                val next = (currentSize.value - 0.5f).coerceAtLeast(minFontSize.value).sp
+                if (next != currentSize) {
+                    currentSize = next
+                }
+            }
+        }
+    )
+}
 
 @Composable
 fun TelemetryCard(

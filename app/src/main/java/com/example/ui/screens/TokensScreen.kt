@@ -18,13 +18,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
@@ -50,10 +49,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.TokenEntity
 import com.example.data.TokenStatus
 import com.example.proxy.PoolStatsSnapshot
+import com.example.ui.components.AutoFitText
+import com.example.ui.components.CompactButtonPadding
 import com.example.ui.components.PoolDistributionBar
 import com.example.ui.components.TelemetryCard
 import com.example.ui.components.TokenStatusBadge
@@ -141,73 +143,86 @@ fun TokensScreen(
                         disabled = stats.disabledTokens
                     )
                     Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = onBrowserLogin,
+                        contentPadding = CompactButtonPadding,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("tokens_browser_login_button")
+                    ) {
+                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        AutoFitText(text = "浏览器登录 WorkBuddy", maxFontSize = 14.sp, minFontSize = 11.sp)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = onBrowserLogin,
-                            modifier = Modifier
-                                .weight(1.1f)
-                                .testTag("tokens_browser_login_button")
-                        ) {
-                            Text("浏览器登录", maxLines = 1)
-                        }
                         OutlinedButton(
                             onClick = onImportFile,
+                            contentPadding = CompactButtonPadding,
                             modifier = Modifier
                                 .weight(1f)
+                                .height(48.dp)
                                 .testTag("import_token_file_button")
                         ) {
-                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("导入文件", maxLines = 1)
+                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            AutoFitText(text = "导入文件", maxFontSize = 13.5.sp, minFontSize = 10.sp)
                         }
                         OutlinedButton(
                             onClick = onOpenPasteDialog,
+                            contentPadding = CompactButtonPadding,
                             modifier = Modifier
-                                .weight(0.8f)
+                                .weight(1f)
+                                .height(48.dp)
                                 .testTag("open_paste_dialog_button")
                         ) {
-                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("粘贴", maxLines = 1)
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            AutoFitText(text = "粘贴导入", maxFontSize = 13.5.sp, minFontSize = 10.sp)
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
-                            OutlinedButton(
-                                onClick = onProbeAll,
-                                enabled = !isProbing && tokens.isNotEmpty(),
-                                modifier = Modifier.testTag("batch_probe_button")
-                            ) {
-                                Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("检测全部")
-                            }
+                    val tightPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onProbeAll,
+                            enabled = !isProbing && tokens.isNotEmpty(),
+                            contentPadding = tightPadding,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("batch_probe_button")
+                        ) {
+                            AutoFitText(text = "检测全部", maxFontSize = 12.5.sp, minFontSize = 9.5.sp)
                         }
-                        item {
-                            OutlinedButton(
-                                onClick = onResetAll,
-                                enabled = stats.cooldownTokens + stats.expiredTokens + stats.invalidTokens > 0,
-                                modifier = Modifier.testTag("batch_reset_button")
-                            ) {
-                                Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("恢复异常")
-                            }
+                        OutlinedButton(
+                            onClick = onResetAll,
+                            enabled = stats.cooldownTokens + stats.expiredTokens + stats.invalidTokens > 0,
+                            contentPadding = tightPadding,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("batch_reset_button")
+                        ) {
+                            AutoFitText(text = "恢复异常", maxFontSize = 12.5.sp, minFontSize = 9.5.sp)
                         }
-                        item {
-                            OutlinedButton(
-                                onClick = onClearInvalid,
-                                enabled = stats.expiredTokens + stats.invalidTokens > 0,
-                                modifier = Modifier.testTag("batch_clear_invalid_button")
-                            ) {
-                                Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("清理失效")
-                            }
+                        OutlinedButton(
+                            onClick = onClearInvalid,
+                            enabled = stats.expiredTokens + stats.invalidTokens > 0,
+                            contentPadding = tightPadding,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("batch_clear_invalid_button")
+                        ) {
+                            AutoFitText(text = "清理失效", maxFontSize = 12.5.sp, minFontSize = 9.5.sp)
                         }
                     }
                 }
@@ -321,10 +336,14 @@ private fun TokenRowCard(
 
         if (!token.lastError.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(6.dp))
+            val errColor = when (token.status) {
+                TokenStatus.INVALID, TokenStatus.EXPIRED -> sem.danger
+                else -> sem.cooldown
+            }
             Text(
                 text = token.lastError,
                 style = MaterialTheme.typography.labelSmall,
-                color = sem.danger,
+                color = errColor,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -340,7 +359,10 @@ private fun TokenRowCard(
             Text(
                 text = "成 ${token.successCount} · 败 ${token.failureCount} · ${token.avgLatencyMs}ms",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 6.dp)
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(

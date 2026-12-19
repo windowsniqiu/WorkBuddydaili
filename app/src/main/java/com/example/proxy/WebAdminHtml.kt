@@ -75,8 +75,9 @@ object WebAdminHtml {
   .brand small { color: var(--muted); font-family: var(--mono); font-size: 12px; }
   .btn {
     border: 1px solid var(--outline); background: var(--surface-high); color: var(--text);
-    padding: 8px 13px; border-radius: 10px; font-size: 13px; font-weight: 600;
+    padding: 8px 12px; border-radius: 10px; font-size: clamp(11.5px, 2.8vw, 13px); font-weight: 600;
     cursor: pointer; transition: all 0.15s ease; display: inline-flex; align-items: center; gap: 6px;
+    white-space: nowrap;
   }
   .btn:hover { border-color: var(--primary); background: #212c40; }
   .btn-primary { background: var(--primary); color: #042f2e; border-color: var(--primary); }
@@ -119,7 +120,7 @@ object WebAdminHtml {
     background: var(--surface); border: 1px solid var(--outline); border-radius: 14px; padding: 14px;
   }
   .kpi-label { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
-  .kpi-value { font-size: 24px; font-weight: 700; font-family: var(--mono); letter-spacing: -0.02em; }
+  .kpi-value { font-size: clamp(19px, 4.5vw, 24px); font-weight: 700; font-family: var(--mono); letter-spacing: -0.02em; }
   .kpi-sub { font-size: 11px; color: var(--dim); margin-top: 2px; font-family: var(--mono); }
   .c-teal { color: var(--primary); }
   .c-green { color: var(--green); }

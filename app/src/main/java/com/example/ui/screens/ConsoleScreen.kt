@@ -45,10 +45,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ProxyConfig
 import com.example.data.ThemeMode
 import com.example.proxy.PoolStatsSnapshot
+import com.example.ui.components.AutoFitText
+import com.example.ui.components.CompactButtonPadding
 import com.example.ui.components.EndpointCopyRow
 import com.example.ui.components.PoolDistributionBar
 import com.example.ui.components.SparklineChart
@@ -152,6 +155,7 @@ fun ConsoleScreen(
                         }
                         Button(
                             onClick = onToggleServer,
+                            contentPadding = CompactButtonPadding,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isRunning) sem.dangerContainer else MaterialTheme.colorScheme.primary,
                                 contentColor = if (isRunning) sem.danger else MaterialTheme.colorScheme.onPrimary
@@ -163,8 +167,8 @@ fun ConsoleScreen(
                                 contentDescription = stringResource(R.string.cd_toggle_server),
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (isRunning) "停止" else "启动")
+                            Spacer(modifier = Modifier.width(5.dp))
+                            AutoFitText(text = if (isRunning) "停止" else "启动", maxFontSize = 13.5.sp)
                         }
                     }
 
@@ -270,15 +274,17 @@ fun ConsoleScreen(
                 ) {
                     OutlinedButton(
                         onClick = onBrowserLogin,
+                        contentPadding = CompactButtonPadding,
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(1.25f)
                             .height(48.dp)
                             .testTag("quick_browser_login_button")
                     ) {
-                        Text("浏览器登录", maxLines = 1)
+                        AutoFitText(text = "浏览器登录", maxFontSize = 13.sp, minFontSize = 9.5.sp)
                     }
                     OutlinedButton(
                         onClick = onImportFile,
+                        contentPadding = CompactButtonPadding,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -286,11 +292,12 @@ fun ConsoleScreen(
                     ) {
                         Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("导入", maxLines = 1)
+                        AutoFitText(text = "导入", maxFontSize = 13.sp, minFontSize = 9.5.sp)
                     }
                     OutlinedButton(
                         onClick = onOpenWebAdmin,
                         enabled = isRunning,
+                        contentPadding = CompactButtonPadding,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -298,7 +305,7 @@ fun ConsoleScreen(
                     ) {
                         Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("后台", maxLines = 1)
+                        AutoFitText(text = "后台", maxFontSize = 13.sp, minFontSize = 9.5.sp)
                     }
                 }
             }
@@ -356,14 +363,15 @@ private fun CompactMetric(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(2.dp))
-        Text(
+        AutoFitText(
             text = value,
             style = MaterialTheme.typography.titleLarge.copy(
                 fontFamily = MonoFontFamily,
                 fontWeight = FontWeight.Bold
             ),
             color = color,
-            maxLines = 1
+            maxFontSize = 18.sp,
+            minFontSize = 12.sp
         )
     }
 }

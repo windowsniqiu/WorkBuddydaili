@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.ProxyConfig
 import com.example.ui.theme.AppTheme
 import com.example.ui.theme.MonoFontFamily
@@ -147,17 +148,19 @@ fun BrowserLoginDialog(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { onOpenUrl(uiState.authUrl) },
+                                contentPadding = CompactButtonPadding,
                                 modifier = Modifier.weight(1f).testTag("reopen_login_browser_button")
                             ) {
                                 Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("打开浏览器", maxLines = 1)
+                                AutoFitText(text = "打开浏览器", maxFontSize = 13.sp, minFontSize = 9.5.sp)
                             }
                             OutlinedButton(
                                 onClick = {
                                     clipboard.setText(AnnotatedString(uiState.authUrl))
                                     onCopied("已复制登录链接")
                                 },
+                                contentPadding = CompactButtonPadding,
                                 modifier = Modifier.testTag("copy_login_url_button")
                             ) {
                                 Icon(Icons.Rounded.ContentCopy, contentDescription = "复制链接", modifier = Modifier.size(16.dp))
