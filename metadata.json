@@ -1,0 +1,6 @@
+{
+  "name": "WorkBuddy 代理",
+  "description": "WorkBuddy 本地反向代理网关，支持批量导入 access_token 文件、轮询分发、自动剔除失效凭据及内置 Web 管理后台。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

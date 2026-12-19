@@ -1,0 +1,267 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ProxyConfig
+import com.example.data.ProxyConfigStore
+import com.example.data.ProxyLogEntity
+import com.example.data.TokenEntity
+import com.example.data.TokenParser
+import com.example.proxy.NetworkUtils
+import com.example.proxy.PoolStatsSnapshot
+import com.example.proxy.ProxyRuntime
+import com.example.service.ProxyForegroundService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    init {
+        ProxyRuntime.ensureInitialized(application)
+        viewModelScope.launch {
+            while (isActive) {
+                ProxyRuntime.poolManager.publishStats()
+                _lanIp.value = withContext(Dispatchers.IO) { NetworkUtils.getLocalLanIpv4() }
+                delay(2_000L)
+            }
+        }
+    }
+
+    val config: StateFlow<ProxyConfig> = ProxyRuntime.config
+    val isServerRunning: StateFlow<Boolean> = ProxyRuntime.isServerRunning
+    val lastServerError: StateFlow<String?> = ProxyRuntime.lastServerError
+    val stats: StateFlow<PoolStatsSnapshot> = ProxyRuntime.poolManager.stats
+
+    val tokens: StateFlow<List<TokenEntity>> = ProxyRuntime.repository.tokensFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val logs: StateFlow<List<ProxyLogEntity>> = ProxyRuntime.repository.recentLogsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _lanIp = MutableStateFlow<String?>(null)
+    val lanIp: StateFlow<String?> = _lanIp.asStateFlow()
+
+    private val _isProbing = MutableStateFlow(false)
+    val isProbing: StateFlow<Boolean> = _isProbing.asStateFlow()
+
+    private val _isImporting = MutableStateFlow(false)
+    val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
+
+    private val _uiMessages = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val uiMessages: SharedFlow<String> = _uiMessages.asSharedFlow()
+
+    fun toggleServer(context: Context) {
+        if (isServerRunning.value) {
+            ProxyForegroundService.stop(context)
+            emitMessage("正在停止代理服务...")
+        } else {
+            val cfg = config.value
+            val validation = ProxyRuntime.upstreamClient.validateUpstreamUrl(cfg.normalizedUpstream, cfg.port)
+            if (validation != null) {
+                emitMessage("无法启动：$validation")
+                return
+            }
+            ProxyForegroundService.start(context)
+            emitMessage("代理服务启动中（端口 ${cfg.port}）")
+        }
+    }
+
+    fun saveConfig(newConfig: ProxyConfig, restartIfRunning: Boolean = false, context: Context? = null) {
+        val validation = ProxyRuntime.upstreamClient.validateUpstreamUrl(newConfig.normalizedUpstream, newConfig.port)
+        if (validation != null) {
+            emitMessage("配置未保存：$validation")
+            return
+        }
+        ProxyRuntime.updateConfig(newConfig)
+        if (restartIfRunning && isServerRunning.value && context != null) {
+            ProxyForegroundService.stop(context)
+            viewModelScope.launch {
+                delay(450L)
+                ProxyForegroundService.start(context)
+            }
+            emitMessage("配置已保存并正在重启代理服务")
+        } else {
+            emitMessage("配置已保存")
+        }
+    }
+
+    fun regenerateAdminPassword() {
+        val next = config.value.copy(adminPassword = ProxyConfigStore.generateSecureToken(16))
+        ProxyRuntime.updateConfig(next)
+        emitMessage("已重新生成 Web 后台管理密码")
+    }
+
+    fun regenerateProxyApiKey() {
+        val next = config.value.copy(proxyApiKey = "wb-" + ProxyConfigStore.generateSecureToken(24))
+        ProxyRuntime.updateConfig(next)
+        emitMessage("已生成新的 Proxy API Key")
+    }
+
+    fun importFiles(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _isImporting.value = true
+            var added = 0
+            var updated = 0
+            var skipped = 0
+            var dup = 0
+            try {
+                for (uri in uris) {
+                    val fileName = resolveDisplayName(context, uri)
+                    val content = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            val bytes = stream.readBytes()
+                            if (bytes.size > 5 * 1024 * 1024) {
+                                error("文件超过 5MB 上限")
+                            }
+                            bytes.toString(Charsets.UTF_8)
+                        }.orEmpty()
+                    }
+                    if (content.isNotBlank()) {
+                        val parsed = TokenParser.parse(content, fileName)
+                        val summary = ProxyRuntime.poolManager.importParsedTokens(parsed)
+                        added += summary.addedCount
+                        updated += summary.updatedCount
+                        skipped += summary.skippedCount
+                        dup += summary.duplicateCount
+                    }
+                }
+                emitMessage("导入完成：新增 $added，更新 $updated，跳过 $skipped，批内重复 $dup")
+            } catch (e: Exception) {
+                emitMessage("导入失败：${e.message ?: "无法读取文件"}")
+            } finally {
+                _isImporting.value = false
+            }
+        }
+    }
+
+    fun importPastedText(rawText: String, sourceLabel: String = "manual_paste.txt") {
+        if (rawText.isBlank()) {
+            emitMessage("请输入或粘贴 access_token 内容")
+            return
+        }
+        viewModelScope.launch {
+            _isImporting.value = true
+            try {
+                val parsed = withContext(Dispatchers.Default) {
+                    TokenParser.parse(rawText, sourceLabel)
+                }
+                if (parsed.tokens.isEmpty()) {
+                    emitMessage("未识别出有效的 access_token（已跳过 ${parsed.skippedLines} 行）")
+                } else {
+                    val summary = ProxyRuntime.poolManager.importParsedTokens(parsed)
+                    emitMessage("解析完成：新增 ${summary.addedCount}，更新 ${summary.updatedCount}，跳过 ${summary.skippedCount}")
+                }
+            } finally {
+                _isImporting.value = false
+            }
+        }
+    }
+
+    fun toggleTokenEnabled(tokenId: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            ProxyRuntime.poolManager.setTokenEnabled(tokenId, enabled)
+        }
+    }
+
+    fun resetToken(tokenId: Long) {
+        viewModelScope.launch {
+            ProxyRuntime.poolManager.resetToken(tokenId)
+            emitMessage("已恢复该 Token 至轮询池")
+        }
+    }
+
+    fun deleteToken(tokenId: Long) {
+        viewModelScope.launch {
+            ProxyRuntime.poolManager.deleteToken(tokenId)
+            emitMessage("已删除 Token")
+        }
+    }
+
+    fun probeSingleToken(tokenId: Long) {
+        viewModelScope.launch {
+            _isProbing.value = true
+            try {
+                val res = ProxyRuntime.poolManager.probeToken(
+                    tokenId = tokenId,
+                    config = config.value,
+                    upstreamClient = ProxyRuntime.upstreamClient
+                )
+                emitMessage("[${res.label}] ${res.message} (${res.latencyMs}ms)")
+            } finally {
+                _isProbing.value = false
+            }
+        }
+    }
+
+    fun probeAllTokens() {
+        viewModelScope.launch {
+            _isProbing.value = true
+            try {
+                val results = ProxyRuntime.poolManager.probeAllTokens(
+                    config = config.value,
+                    upstreamClient = ProxyRuntime.upstreamClient
+                )
+                val ok = results.count { it.ok }
+                emitMessage("批量检测完成：可用 $ok / 异常 ${results.size - ok}")
+            } finally {
+                _isProbing.value = false
+            }
+        }
+    }
+
+    fun resetAllRecoverable() {
+        viewModelScope.launch {
+            val count = ProxyRuntime.poolManager.resetAllRecoverable()
+            emitMessage("已一键恢复 $count 个异常/冷却 Token")
+        }
+    }
+
+    fun deleteInvalidAndExpired() {
+        viewModelScope.launch {
+            val count = ProxyRuntime.poolManager.deleteInvalidAndExpired()
+            emitMessage("已清理 $count 个过期/失效 Token")
+        }
+    }
+
+    fun clearLogs() {
+        viewModelScope.launch {
+            ProxyRuntime.poolManager.clearLogs()
+            emitMessage("已清空运行日志")
+        }
+    }
+
+    fun emitMessage(msg: String) {
+        _uiMessages.tryEmit(msg)
+    }
+
+    private fun resolveDisplayName(context: Context, uri: Uri): String {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(0)?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "imported_token.txt"
+        } catch (_: Exception) {
+            "imported_token.txt"
+        }
+    }
+}

@@ -1,0 +1,904 @@
+package com.example.proxy
+
+import com.example.data.LogLevel
+import com.example.data.ProxyConfig
+import com.example.data.ProxyLogEntity
+import com.example.data.TokenImportSummary
+import com.example.data.TokenParser
+import com.squareup.moshi.Moshi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.net.URLDecoder
+import java.security.MessageDigest
+
+class LocalProxyServer(
+    private val poolManager: TokenPoolManager,
+    private val upstreamClient: UpstreamClient,
+    private val configProvider: () -> ProxyConfig
+) {
+    private val moshi = Moshi.Builder().build()
+    private val anyAdapter = moshi.adapter(Any::class.java)
+    private val mapAdapter = moshi.adapter(Map::class.java)
+
+    private var scope: CoroutineScope? = null
+    private var serverSocket: ServerSocket? = null
+    private var acceptJob: Job? = null
+
+    @Volatile
+    var isRunning: Boolean = false
+        private set
+
+    fun start(config: ProxyConfig): Result<Unit> {
+        if (isRunning) return Result.success(Unit)
+        return try {
+            val bindAddress = if (config.bindHost == "0.0.0.0") {
+                InetAddress.getByName("0.0.0.0")
+            } else {
+                InetAddress.getByName("127.0.0.1")
+            }
+            val ss = ServerSocket(config.port, 64, bindAddress).apply {
+                reuseAddress = true
+            }
+            serverSocket = ss
+            val newScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            scope = newScope
+            isRunning = true
+            poolManager.markServerStarted()
+
+            acceptJob = newScope.launch {
+                poolManager.emitLog(
+                    ProxyLogEntity(
+                        level = LogLevel.INFO,
+                        category = "SYSTEM",
+                        message = "代理服务已启动：${config.bindHost}:${config.port} -> ${config.normalizedUpstream}"
+                    )
+                )
+                while (isActive && !ss.isClosed) {
+                    val socket = try {
+                        ss.accept()
+                    } catch (_: SocketException) {
+                        break
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    launch { handleClientSocket(socket) }
+                }
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            isRunning = false
+            serverSocket = null
+            Result.failure(e)
+        }
+    }
+
+    fun stop() {
+        isRunning = false
+        poolManager.markServerStopped()
+        val ss = serverSocket
+        serverSocket = null
+        try {
+            ss?.close()
+        } catch (_: Exception) {
+        }
+        acceptJob?.cancel()
+        acceptJob = null
+        val oldScope = scope
+        scope = null
+        oldScope?.launch {
+            poolManager.emitLog(
+                ProxyLogEntity(
+                    level = LogLevel.INFO,
+                    category = "SYSTEM",
+                    message = "代理服务已停止"
+                )
+            )
+            oldScope.cancel()
+        } ?: Unit
+    }
+
+    private suspend fun handleClientSocket(socket: Socket) {
+        socket.use { sock ->
+            try {
+                sock.soTimeout = 130_000
+                val clientIp = sock.inetAddress?.hostAddress.orEmpty()
+                val input = BufferedInputStream(sock.getInputStream())
+                val output = sock.getOutputStream()
+
+                val request = parseHttpRequest(input) ?: return
+                val config = configProvider()
+                val path = request.path
+
+                when {
+                    // Web Admin HTML page
+                    request.method == "GET" && (path == "/" || path == "/admin" || path == "/admin/") -> {
+                        writeResponse(
+                            output = output,
+                            statusCode = 200,
+                            statusText = "OK",
+                            contentType = "text/html; charset=utf-8",
+                            body = WebAdminHtml.HTML.toByteArray(Charsets.UTF_8),
+                            extraHeaders = mapOf(
+                                "X-Content-Type-Options" to "nosniff",
+                                "X-Frame-Options" to "DENY",
+                                "Cache-Control" to "no-store"
+                            )
+                        )
+                    }
+                    // Public health probe endpoint
+                    request.method == "GET" && path == "/health" -> {
+                        val s = poolManager.stats.value
+                        writeJson(
+                            output,
+                            200,
+                            mapOf(
+                                "status" to "ok",
+                                "activeTokens" to s.activeTokens,
+                                "totalTokens" to s.totalTokens,
+                                "totalRequests" to s.totalRequests,
+                                "uptimeSeconds" to s.uptimeSeconds
+                            )
+                        )
+                    }
+                    // Admin API (strictly authenticated with server-side Bearer password, NO wildcard CORS)
+                    path.startsWith("/admin/api/") -> {
+                        handleAdminApi(request, output, config, clientIp)
+                    }
+                    // OpenAI-compatible CORS preflight
+                    request.method == "OPTIONS" -> {
+                        writeResponse(
+                            output = output,
+                            statusCode = 204,
+                            statusText = "No Content",
+                            contentType = "text/plain",
+                            body = ByteArray(0),
+                            extraHeaders = mapOf(
+                                "Access-Control-Allow-Origin" to "*",
+                                "Access-Control-Allow-Headers" to "Authorization, Content-Type",
+                                "Access-Control-Allow-Methods" to "GET, POST, OPTIONS"
+                            )
+                        )
+                    }
+                    // Reverse proxy forwarding to WorkBuddy upstream
+                    else -> {
+                        handleProxyForward(request, output, config, clientIp)
+                    }
+                }
+            } catch (_: CancellationException) {
+            } catch (_: Exception) {
+                // Swallow client disconnect errors cleanly
+            }
+        }
+    }
+
+    private suspend fun handleAdminApi(
+        request: HttpRequestData,
+        output: OutputStream,
+        config: ProxyConfig,
+        clientIp: String
+    ) {
+        val providedBearer = extractBearerToken(request.headers["authorization"])
+        if (!constantTimeEquals(providedBearer, config.adminPassword)) {
+            poolManager.emitLog(
+                ProxyLogEntity(
+                    level = LogLevel.WARN,
+                    category = "ADMIN",
+                    method = request.method,
+                    path = request.path,
+                    statusCode = 401,
+                    clientIp = clientIp,
+                    message = "Web 后台鉴权失败"
+                )
+            )
+            writeJson(output, 401, mapOf("error" to "未授权：管理密码错误"), noStore = true)
+            return
+        }
+
+        val path = request.path
+        val method = request.method
+
+        when {
+            method == "POST" && path == "/admin/api/auth" -> {
+                writeJson(output, 200, mapOf("ok" to true), noStore = true)
+            }
+            method == "GET" && path == "/admin/api/stats" -> {
+                val s = poolManager.stats.value
+                writeJson(
+                    output,
+                    200,
+                    mapOf(
+                        "totalTokens" to s.totalTokens,
+                        "activeTokens" to s.activeTokens,
+                        "cooldownTokens" to s.cooldownTokens,
+                        "expiredTokens" to s.expiredTokens,
+                        "invalidTokens" to s.invalidTokens,
+                        "disabledTokens" to s.disabledTokens,
+                        "totalRequests" to s.totalRequests,
+                        "successRequests" to s.successRequests,
+                        "failedRequests" to s.failedRequests,
+                        "retriedRequests" to s.retriedRequests,
+                        "successRatePercent" to s.successRatePercent,
+                        "avgLatencyMs" to s.avgLatencyMs,
+                        "uptimeSeconds" to s.uptimeSeconds,
+                        "lastDispatchTokenLabel" to s.lastDispatchTokenLabel,
+                        "recentBuckets" to s.recentBuckets,
+                        "port" to config.port,
+                        "upstreamBaseUrl" to config.normalizedUpstream
+                    ),
+                    noStore = true
+                )
+            }
+            method == "GET" && path == "/admin/api/tokens" -> {
+                val list = poolManager.getSnapshotTokens().map { t ->
+                    mapOf(
+                        "id" to t.id,
+                        "label" to t.label,
+                        "maskedToken" to t.maskedToken,
+                        "uid" to (t.uid ?: ""),
+                        "enterpriseId" to (t.enterpriseId ?: ""),
+                        "sourceFile" to t.sourceFile,
+                        "status" to t.status.name,
+                        "enabled" to t.enabled,
+                        "expiresAtMs" to (t.expiresAtMs ?: 0L),
+                        "cooldownUntilMs" to t.cooldownUntilMs,
+                        "totalRequests" to t.totalRequests,
+                        "successCount" to t.successCount,
+                        "failureCount" to t.failureCount,
+                        "avgLatencyMs" to t.avgLatencyMs,
+                        "lastStatusCode" to (t.lastStatusCode ?: 0),
+                        "lastError" to (t.lastError ?: ""),
+                        "lastUsedAtMs" to (t.lastUsedAtMs ?: 0L)
+                    )
+                }
+                writeJson(output, 200, mapOf("tokens" to list), noStore = true)
+            }
+            method == "POST" && path == "/admin/api/tokens/upload" -> {
+                val ct = request.headers["content-type"].orEmpty()
+                val files = parseMultipartFiles(ct, request.body)
+                if (files.isEmpty()) {
+                    // Fallback: treat body as raw text token file
+                    val rawText = request.body.toString(Charsets.UTF_8)
+                    val parsed = TokenParser.parse(rawText, "web_upload.txt")
+                    val summary = poolManager.importParsedTokens(parsed)
+                    writeJson(output, 200, summaryToMap(summary), noStore = true)
+                } else {
+                    var added = 0
+                    var updated = 0
+                    var skipped = 0
+                    var dup = 0
+                    val formats = mutableSetOf<String>()
+                    for ((fileName, bytes) in files) {
+                        val safeName = fileName.substringAfterLast('/').substringAfterLast('\\').take(80).ifBlank { "upload.txt" }
+                        val text = bytes.toString(Charsets.UTF_8)
+                        val parsed = TokenParser.parse(text, safeName)
+                        val s = poolManager.importParsedTokens(parsed)
+                        added += s.addedCount
+                        updated += s.updatedCount
+                        skipped += s.skippedCount
+                        dup += s.duplicateCount
+                        formats.add(s.formatDetected)
+                    }
+                    writeJson(
+                        output,
+                        200,
+                        mapOf(
+                            "addedCount" to added,
+                            "updatedCount" to updated,
+                            "skippedCount" to skipped,
+                            "duplicateCount" to dup,
+                            "formatDetected" to formats.joinToString(",")
+                        ),
+                        noStore = true
+                    )
+                }
+            }
+            method == "POST" && path == "/admin/api/tokens/import" -> {
+                val payload = parseJsonMap(request.body)
+                val content = payload["content"]?.toString().orEmpty()
+                val source = payload["sourceFile"]?.toString()?.take(64)?.ifBlank { "web_paste.txt" } ?: "web_paste.txt"
+                val parsed = TokenParser.parse(content, source)
+                val summary = poolManager.importParsedTokens(parsed)
+                writeJson(output, 200, summaryToMap(summary), noStore = true)
+            }
+            method == "POST" && path == "/admin/api/tokens/probe" -> {
+                val results = poolManager.probeAllTokens(config, upstreamClient)
+                val okCount = results.count { it.ok }
+                writeJson(
+                    output,
+                    200,
+                    mapOf("okCount" to okCount, "failCount" to (results.size - okCount)),
+                    noStore = true
+                )
+            }
+            method == "POST" && path == "/admin/api/tokens/batch/reset" -> {
+                val count = poolManager.resetAllRecoverable()
+                writeJson(output, 200, mapOf("count" to count), noStore = true)
+            }
+            method == "POST" && path == "/admin/api/tokens/batch/clear-invalid" -> {
+                val count = poolManager.deleteInvalidAndExpired()
+                writeJson(output, 200, mapOf("count" to count), noStore = true)
+            }
+            path.startsWith("/admin/api/tokens/") -> {
+                val rest = path.removePrefix("/admin/api/tokens/").split("/")
+                val tokenId = rest.firstOrNull()?.toLongOrNull()
+                if (tokenId == null) {
+                    writeJson(output, 400, mapOf("error" to "无效的 Token ID"), noStore = true)
+                    return
+                }
+                val action = rest.getOrNull(1)
+                when {
+                    method == "DELETE" && action == null -> {
+                        poolManager.deleteToken(tokenId)
+                        writeJson(output, 200, mapOf("ok" to true), noStore = true)
+                    }
+                    method == "POST" && action == "toggle" -> {
+                        val payload = parseJsonMap(request.body)
+                        val enabled = payload["enabled"] as? Boolean ?: true
+                        poolManager.setTokenEnabled(tokenId, enabled)
+                        writeJson(output, 200, mapOf("ok" to true), noStore = true)
+                    }
+                    method == "POST" && action == "reset" -> {
+                        poolManager.resetToken(tokenId)
+                        writeJson(output, 200, mapOf("ok" to true), noStore = true)
+                    }
+                    method == "POST" && action == "probe" -> {
+                        val res = poolManager.probeToken(tokenId, config, upstreamClient)
+                        writeJson(
+                            output,
+                            200,
+                            mapOf(
+                                "ok" to res.ok,
+                                "statusCode" to res.statusCode,
+                                "latencyMs" to res.latencyMs,
+                                "message" to res.message
+                            ),
+                            noStore = true
+                        )
+                    }
+                    else -> writeJson(output, 404, mapOf("error" to "接口不存在"), noStore = true)
+                }
+            }
+            method == "GET" && path == "/admin/api/logs" -> {
+                val limit = parseQueryParam(request.query, "limit")?.toIntOrNull()?.coerceIn(1, 300) ?: 150
+                val logs = poolManager.getRecentLogs(limit).map { logToMap(it) }
+                writeJson(output, 200, mapOf("logs" to logs), noStore = true)
+            }
+            method == "POST" && path == "/admin/api/logs/clear" -> {
+                poolManager.clearLogs()
+                writeJson(output, 200, mapOf("ok" to true), noStore = true)
+            }
+            method == "GET" && path == "/admin/api/logs/stream" -> {
+                streamAdminLogsSse(output)
+            }
+            else -> writeJson(output, 404, mapOf("error" to "接口不存在"), noStore = true)
+        }
+    }
+
+    private suspend fun streamAdminLogsSse(output: OutputStream) {
+        val header = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: text/event-stream; charset=utf-8\r\n")
+            append("Cache-Control: no-cache, no-store\r\n")
+            append("Connection: close\r\n")
+            append("X-Accel-Buffering: no\r\n")
+            append("\r\n")
+            append(": connected\n\n")
+        }
+        output.write(header.toByteArray(Charsets.UTF_8))
+        output.flush()
+
+        poolManager.liveLogs.collect { log ->
+            val json = anyAdapter.toJson(logToMap(log))
+            val event = "data: $json\n\n"
+            output.write(event.toByteArray(Charsets.UTF_8))
+            output.flush()
+        }
+    }
+
+    private suspend fun handleProxyForward(
+        request: HttpRequestData,
+        output: OutputStream,
+        config: ProxyConfig,
+        clientIp: String
+    ) {
+        val startMs = System.currentTimeMillis()
+
+        // Optional client-to-proxy API key check
+        if (config.requireProxyApiKey && config.proxyApiKey.isNotBlank()) {
+            val clientKey = extractBearerToken(request.headers["authorization"])
+                .ifBlank { request.headers["x-api-key"].orEmpty() }
+            if (!constantTimeEquals(clientKey, config.proxyApiKey)) {
+                poolManager.recordRequestCompleted(success = false, latencyMs = 0L)
+                poolManager.emitLog(
+                    ProxyLogEntity(
+                        level = LogLevel.WARN,
+                        category = "PROXY",
+                        method = request.method,
+                        path = request.path,
+                        statusCode = 401,
+                        clientIp = clientIp,
+                        message = "客户端 Proxy API Key 校验失败"
+                    )
+                )
+                writeJson(
+                    output,
+                    401,
+                    mapOf("error" to mapOf("message" to "Invalid proxy API key", "type" to "auth_error"))
+                )
+                return
+            }
+        }
+
+        val targetPathWithQuery = upstreamClient.mapTargetPath(
+            incomingPath = request.path,
+            query = request.query,
+            rewriteV1ToV2 = config.rewriteV1ToV2
+        )
+
+        val triedIds = mutableSetOf<Long>()
+        val maxAttempts = config.maxRetryAttempts.coerceIn(1, 8)
+        var lastStatus = 502
+        var lastErrorBody = """{"error":{"message":"No active WorkBuddy tokens available","type":"pool_exhausted"}}"""
+        var lastContentType = "application/json; charset=utf-8"
+
+        for (attempt in 1..maxAttempts) {
+            val token = poolManager.selectNextToken(excludeIds = triedIds)
+            if (token == null) {
+                if (triedIds.isEmpty()) {
+                    lastStatus = 503
+                    lastErrorBody = """{"error":{"message":"Token 池为空或无活跃 Token，请先导入 access_token 文件","type":"pool_empty"}}"""
+                }
+                break
+            }
+            triedIds.add(token.id)
+            if (attempt > 1) {
+                poolManager.incrementRetried()
+            }
+
+            val attemptStart = System.currentTimeMillis()
+            try {
+                upstreamClient.forwardRequest(
+                    method = request.method,
+                    targetPathWithQuery = targetPathWithQuery,
+                    incomingHeaders = request.headers,
+                    bodyBytes = request.body,
+                    token = token,
+                    config = config
+                ).use { upstreamResp ->
+                    val code = upstreamResp.code
+                    val contentType = upstreamResp.header("Content-Type") ?: "application/json; charset=utf-8"
+                    val latency = System.currentTimeMillis() - attemptStart
+
+                    val shouldRetry = (code == 401 || code == 403 || code == 429 || code >= 500) && attempt < maxAttempts
+
+                    if (code in 200..299) {
+                        poolManager.recordTokenSuccess(token.id, code, latency)
+                        poolManager.recordRequestCompleted(success = true, latencyMs = System.currentTimeMillis() - startMs)
+
+                        val isSse = contentType.contains("text/event-stream", ignoreCase = true)
+                        if (isSse) {
+                            streamUpstreamSse(output, code, upstreamResp.message.ifBlank { "OK" }, contentType, upstreamResp.body?.byteStream())
+                        } else {
+                            val bytes = upstreamResp.body?.bytes() ?: ByteArray(0)
+                            writeResponse(output, code, upstreamResp.message.ifBlank { "OK" }, contentType, bytes, corsForProxy = true)
+                        }
+                        poolManager.emitLog(
+                            ProxyLogEntity(
+                                level = LogLevel.INFO,
+                                category = "PROXY",
+                                method = request.method,
+                                path = request.path,
+                                statusCode = code,
+                                latencyMs = System.currentTimeMillis() - startMs,
+                                tokenLabel = token.label,
+                                attemptCount = attempt,
+                                clientIp = clientIp,
+                                message = if (isSse) "SSE 流式转发完成" else "转发成功"
+                            )
+                        )
+                        return
+                    }
+
+                    // Non-2xx upstream response
+                    val errorBytes = upstreamResp.body?.bytes() ?: ByteArray(0)
+                    val errorSnippet = errorBytes.toString(Charsets.UTF_8).take(400)
+                    val failoverAllowed = poolManager.recordTokenFailure(
+                        tokenId = token.id,
+                        statusCode = code,
+                        latencyMs = latency,
+                        errorMessage = errorSnippet.ifBlank { "HTTP $code" },
+                        config = config
+                    )
+
+                    lastStatus = code
+                    lastContentType = contentType
+                    lastErrorBody = errorBytes.toString(Charsets.UTF_8)
+
+                    if (!failoverAllowed || !shouldRetry) {
+                        val totalLatency = System.currentTimeMillis() - startMs
+                        poolManager.recordRequestCompleted(success = false, latencyMs = totalLatency)
+                        writeResponse(output, code, upstreamResp.message.ifBlank { "Error" }, contentType, errorBytes, corsForProxy = true)
+                        poolManager.emitLog(
+                            ProxyLogEntity(
+                                level = if (code >= 500) LogLevel.ERROR else LogLevel.WARN,
+                                category = "PROXY",
+                                method = request.method,
+                                path = request.path,
+                                statusCode = code,
+                                latencyMs = totalLatency,
+                                tokenLabel = token.label,
+                                attemptCount = attempt,
+                                clientIp = clientIp,
+                                message = "上游返回 HTTP $code"
+                            )
+                        )
+                        return
+                    }
+                }
+            } catch (e: Exception) {
+                val latency = System.currentTimeMillis() - attemptStart
+                val errText = e.message?.take(160) ?: e.javaClass.simpleName
+                val failoverAllowed = poolManager.recordTokenFailure(
+                    tokenId = token.id,
+                    statusCode = 0,
+                    latencyMs = latency,
+                    errorMessage = errText,
+                    config = config
+                )
+                lastStatus = 502
+                lastErrorBody = anyAdapter.toJson(mapOf("error" to mapOf("message" to "上游请求失败: ${e.javaClass.simpleName}", "type" to "upstream_error")))
+                if (!failoverAllowed || attempt >= maxAttempts) {
+                    break
+                }
+            }
+        }
+
+        val totalLatency = System.currentTimeMillis() - startMs
+        poolManager.recordRequestCompleted(success = false, latencyMs = totalLatency)
+        writeResponse(output, lastStatus, "Upstream Error", lastContentType, lastErrorBody.toByteArray(Charsets.UTF_8), corsForProxy = true)
+        poolManager.emitLog(
+            ProxyLogEntity(
+                level = LogLevel.ERROR,
+                category = "PROXY",
+                method = request.method,
+                path = request.path,
+                statusCode = lastStatus,
+                latencyMs = totalLatency,
+                attemptCount = triedIds.size,
+                clientIp = clientIp,
+                message = "转发失败（已尝试 ${triedIds.size} 个 Token）"
+            )
+        )
+    }
+
+    private fun streamUpstreamSse(
+        output: OutputStream,
+        statusCode: Int,
+        statusText: String,
+        contentType: String,
+        inputStream: java.io.InputStream?
+    ) {
+        val headers = buildString {
+            append("HTTP/1.1 $statusCode $statusText\r\n")
+            append("Content-Type: $contentType\r\n")
+            append("Cache-Control: no-cache\r\n")
+            append("Connection: close\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("\r\n")
+        }
+        output.write(headers.toByteArray(Charsets.UTF_8))
+        output.flush()
+        if (inputStream != null) {
+            val buffer = ByteArray(4096)
+            while (true) {
+                val read = inputStream.read(buffer)
+                if (read == -1) break
+                output.write(buffer, 0, read)
+                output.flush()
+            }
+        }
+    }
+
+    private fun writeJson(
+        output: OutputStream,
+        statusCode: Int,
+        data: Map<String, Any?>,
+        noStore: Boolean = false
+    ) {
+        val json = anyAdapter.toJson(data)
+        val statusText = when (statusCode) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            401 -> "Unauthorized"
+            404 -> "Not Found"
+            500 -> "Internal Server Error"
+            else -> "Status"
+        }
+        val extra = if (noStore) {
+            mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff")
+        } else {
+            emptyMap()
+        }
+        writeResponse(
+            output = output,
+            statusCode = statusCode,
+            statusText = statusText,
+            contentType = "application/json; charset=utf-8",
+            body = json.toByteArray(Charsets.UTF_8),
+            extraHeaders = extra
+        )
+    }
+
+    private fun writeResponse(
+        output: OutputStream,
+        statusCode: Int,
+        statusText: String,
+        contentType: String,
+        body: ByteArray,
+        extraHeaders: Map<String, String> = emptyMap(),
+        corsForProxy: Boolean = false
+    ) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 $statusCode $statusText\r\n")
+        sb.append("Content-Type: $contentType\r\n")
+        sb.append("Content-Length: ${body.size}\r\n")
+        sb.append("Connection: close\r\n")
+        if (corsForProxy) {
+            sb.append("Access-Control-Allow-Origin: *\r\n")
+        }
+        for ((k, v) in extraHeaders) {
+            sb.append("$k: $v\r\n")
+        }
+        sb.append("\r\n")
+        output.write(sb.toString().toByteArray(Charsets.UTF_8))
+        if (body.isNotEmpty()) {
+            output.write(body)
+        }
+        output.flush()
+    }
+
+    private fun logToMap(l: ProxyLogEntity): Map<String, Any?> = mapOf(
+        "id" to l.id,
+        "timestampMs" to l.timestampMs,
+        "level" to l.level.name,
+        "category" to l.category,
+        "method" to l.method,
+        "path" to l.path,
+        "statusCode" to l.statusCode,
+        "latencyMs" to l.latencyMs,
+        "tokenLabel" to l.tokenLabel,
+        "attemptCount" to l.attemptCount,
+        "message" to l.message
+    )
+
+    private fun summaryToMap(s: TokenImportSummary): Map<String, Any?> = mapOf(
+        "addedCount" to s.addedCount,
+        "updatedCount" to s.updatedCount,
+        "skippedCount" to s.skippedCount,
+        "duplicateCount" to s.duplicateCount,
+        "formatDetected" to s.formatDetected
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseJsonMap(body: ByteArray): Map<String, Any?> {
+        return try {
+            val text = body.toString(Charsets.UTF_8).trim()
+            if (text.isEmpty()) emptyMap() else (mapAdapter.fromJson(text) as? Map<String, Any?>) ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun parseHttpRequest(input: BufferedInputStream): HttpRequestData? {
+        val headerBytes = ByteArrayOutputStream()
+        var state = 0
+        while (headerBytes.size() < MAX_HEADER_BYTES) {
+            val b = input.read()
+            if (b == -1) return null
+            headerBytes.write(b)
+            when {
+                state == 0 && b == '\r'.code -> state = 1
+                state == 1 && b == '\n'.code -> state = 2
+                state == 2 && b == '\r'.code -> state = 3
+                state == 3 && b == '\n'.code -> {
+                    state = 4
+                    break
+                }
+                else -> state = if (b == '\r'.code) 1 else 0
+            }
+        }
+        if (state != 4) return null
+
+        val headerLines = headerBytes.toString(Charsets.ISO_8859_1.name()).split("\r\n").filter { it.isNotEmpty() }
+        if (headerLines.isEmpty()) return null
+
+        val reqParts = headerLines.first().split(' ')
+        if (reqParts.size < 2) return null
+        val method = reqParts[0].uppercase()
+        val rawTarget = reqParts[1]
+        val path = rawTarget.substringBefore('?').ifBlank { "/" }
+        val query = rawTarget.substringAfter('?', "").takeIf { rawTarget.contains('?') }
+
+        val headers = LinkedHashMap<String, String>()
+        for (i in 1 until headerLines.size) {
+            val line = headerLines[i]
+            val colon = line.indexOf(':')
+            if (colon > 0) {
+                headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+            }
+        }
+
+        val maxBodyBytes = if (path.startsWith("/admin/api/tokens/upload")) MAX_UPLOAD_BYTES else MAX_BODY_BYTES
+        val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+        val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+
+        val body = when {
+            isChunked -> readChunkedBody(input, maxBodyBytes)
+            contentLength > 0 -> {
+                if (contentLength > maxBodyBytes) return null
+                readFixedBytes(input, contentLength)
+            }
+            else -> ByteArray(0)
+        }
+
+        return HttpRequestData(method, path, query, headers, body)
+    }
+
+    private fun readFixedBytes(input: BufferedInputStream, length: Int): ByteArray {
+        val out = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val read = input.read(out, offset, length - offset)
+            if (read == -1) break
+            offset += read
+        }
+        return if (offset == length) out else out.copyOf(offset)
+    }
+
+    private fun readChunkedBody(input: BufferedInputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        while (out.size() < maxBytes) {
+            val sizeLine = readLineAscii(input) ?: break
+            val chunkSize = sizeLine.substringBefore(';').trim().toIntOrNull(16) ?: break
+            if (chunkSize == 0) {
+                readLineAscii(input)
+                break
+            }
+            if (out.size() + chunkSize > maxBytes) break
+            out.write(readFixedBytes(input, chunkSize))
+            readLineAscii(input)
+        }
+        return out.toByteArray()
+    }
+
+    private fun readLineAscii(input: BufferedInputStream): String? {
+        val sb = StringBuilder()
+        while (sb.length < 1024) {
+            val b = input.read()
+            if (b == -1) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) break
+            if (b != '\r'.code) sb.append(b.toChar())
+        }
+        return sb.toString()
+    }
+
+    private fun parseMultipartFiles(contentType: String, body: ByteArray): List<Pair<String, ByteArray>> {
+        val boundaryKey = "boundary="
+        val idx = contentType.indexOf(boundaryKey, ignoreCase = true)
+        if (idx < 0) return emptyList()
+        val rawBoundary = contentType.substring(idx + boundaryKey.length).substringBefore(';').trim().trim('"')
+        if (rawBoundary.isEmpty()) return emptyList()
+
+        val boundary = "--$rawBoundary".toByteArray(Charsets.ISO_8859_1)
+        val headerSep = "\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
+        val positions = findAllOccurrences(body, boundary)
+        if (positions.size < 2) return emptyList()
+
+        val result = mutableListOf<Pair<String, ByteArray>>()
+        for (i in 0 until positions.size - 1) {
+            var partStart = positions[i] + boundary.size
+            if (partStart + 1 < body.size && body[partStart] == '-'.code.toByte() && body[partStart + 1] == '-'.code.toByte()) {
+                break
+            }
+            if (partStart + 1 < body.size && body[partStart] == '\r'.code.toByte() && body[partStart + 1] == '\n'.code.toByte()) {
+                partStart += 2
+            }
+            var partEnd = positions[i + 1]
+            if (partEnd >= 2 && body[partEnd - 2] == '\r'.code.toByte() && body[partEnd - 1] == '\n'.code.toByte()) {
+                partEnd -= 2
+            }
+            if (partEnd <= partStart) continue
+
+            val sepIdx = indexOfBytes(body, headerSep, partStart, partEnd)
+            if (sepIdx < 0) continue
+
+            val partHeaders = String(body, partStart, sepIdx - partStart, Charsets.UTF_8)
+            val contentStart = sepIdx + headerSep.size
+            val partBytes = body.copyOfRange(contentStart, partEnd)
+
+            val filenameMatch = FILENAME_REGEX.find(partHeaders)
+            val filename = filenameMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                ?: "upload_${i + 1}.txt"
+            if (partBytes.isNotEmpty() && partHeaders.contains("filename=", ignoreCase = true)) {
+                result.add(filename to partBytes)
+            }
+        }
+        return result
+    }
+
+    private fun findAllOccurrences(haystack: ByteArray, needle: ByteArray): List<Int> {
+        val list = mutableListOf<Int>()
+        var from = 0
+        while (from <= haystack.size - needle.size) {
+            val found = indexOfBytes(haystack, needle, from, haystack.size)
+            if (found < 0) break
+            list.add(found)
+            from = found + needle.size
+        }
+        return list
+    }
+
+    private fun indexOfBytes(haystack: ByteArray, needle: ByteArray, start: Int, end: Int): Int {
+        outer@ for (i in start..(end - needle.size)) {
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) continue@outer
+            }
+            return i
+        }
+        return -1
+    }
+
+    private fun extractBearerToken(headerValue: String?): String {
+        if (headerValue.isNullOrBlank()) return ""
+        return if (headerValue.startsWith("Bearer ", ignoreCase = true)) {
+            headerValue.substring(7).trim()
+        } else {
+            headerValue.trim()
+        }
+    }
+
+    private fun parseQueryParam(query: String?, key: String): String? {
+        if (query.isNullOrBlank()) return null
+        return query.split('&').firstNotNullOfOrNull { pair ->
+            val k = pair.substringBefore('=')
+            if (k == key) {
+                runCatching { URLDecoder.decode(pair.substringAfter('=', ""), Charsets.UTF_8.name()) }.getOrNull()
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.isEmpty() || b.isEmpty()) return false
+        return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    }
+
+    private data class HttpRequestData(
+        val method: String,
+        val path: String,
+        val query: String?,
+        val headers: Map<String, String>,
+        val body: ByteArray
+    )
+
+    companion object {
+        private const val MAX_HEADER_BYTES = 64 * 1024
+        private const val MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+        private const val MAX_BODY_BYTES = 20 * 1024 * 1024
+        private val FILENAME_REGEX = Regex("""filename="([^"]+)"""", RegexOption.IGNORE_CASE)
+    }
+}

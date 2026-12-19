@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">WorkBuddy 代理</string>
+    <string name="notification_channel_name">WorkBuddy 代理服务</string>
+    <string name="notification_channel_desc">保持本地反向代理服务和 Web 管理后台在后台稳定运行</string>
+    <string name="notification_title_running">代理运行中 · %1$s:%2$d</string>
+    <string name="notification_content_stats">活跃 Token: %1$d · 请求: %2$d · Web 后台已就绪</string>
+    <string name="notification_action_stop">停止</string>
+    <string name="nav_console">控制台</string>
+    <string name="nav_tokens">Token 池</string>
+    <string name="nav_logs">日志</string>
+    <string name="nav_settings">设置</string>
+    <string name="cd_toggle_server">启动或停止代理服务</string>
+    <string name="cd_copy">复制到剪贴板</string>
+    <string name="cd_import_file">导入 access_token 文件</string>
+    <string name="cd_paste_token">粘贴导入 Token</string>
+    <string name="cd_refresh_probe">检测 Token 可用性</string>
+    <string name="cd_delete_token">删除 Token</string>
+    <string name="cd_reset_token">重置并恢复 Token</string>
+    <string name="cd_clear_logs">清空日志</string>
+    <string name="cd_open_admin">打开 Web 管理后台</string>
+    <string name="cd_search">搜索</string>
+    <string name="cd_close">关闭</string>
+    <string name="cd_visibility">切换显示或隐藏</string>
+    <string name="cd_regenerate">重新生成</string>
+</resources>

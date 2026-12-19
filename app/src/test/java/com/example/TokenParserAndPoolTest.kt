@@ -1,0 +1,141 @@
+package com.example
+
+import com.example.data.ProxyConfig
+import com.example.data.TokenEntity
+import com.example.data.TokenParser
+import com.example.data.TokenStatus
+import com.example.proxy.TokenPoolManager
+import com.example.proxy.UpstreamClient
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TokenParserAndPoolTest {
+
+    @Test
+    fun parseWorkBuddyJsonObject_extractsMetadata() {
+        val json = """
+            {
+              "accessToken": "wb_test_access_token_value_1234567890",
+              "refreshToken": "wb_test_refresh_value_0987654321",
+              "account": {
+                "uid": "user_1001",
+                "nickname": "DevAccount",
+                "enterpriseId": "ent_99"
+              }
+            }
+        """.trimIndent()
+        val res = TokenParser.parse(json, "workbuddy-1001.json")
+        assertEquals(1, res.tokens.size)
+        assertEquals("DevAccount", res.tokens[0].label)
+        assertEquals("user_1001", res.tokens[0].uid)
+        assertEquals("ent_99", res.tokens[0].enterpriseId)
+        assertEquals("wb_test_access_token_value_1234567890", res.tokens[0].accessToken)
+    }
+
+    @Test
+    fun parseMixedTextLines_handlesCommentsEnvBearerAndDuplicates() {
+        val text = """
+            # comment line
+            WORKBUDDY_ACCESS_TOKEN=token_alpha_1111222233334444
+            Bearer token_beta_1111222233334444
+            AccountGamma:token_gamma_1111222233334444
+            token_alpha_1111222233334444
+            short
+        """.trimIndent()
+        val res = TokenParser.parse(text, "batch.txt")
+        assertEquals(3, res.tokens.size)
+        assertEquals(1, res.duplicateInBatch)
+        assertTrue(res.skippedLines >= 1)
+        assertEquals("AccountGamma", res.tokens.first { it.accessToken.contains("gamma") }.label)
+    }
+
+    @Test
+    fun maskToken_hidesMiddleCharacters() {
+        val masked = TokenParser.maskToken("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9")
+        assertTrue(masked.startsWith("eyJhbG"))
+        assertTrue(masked.endsWith("VCJ9"))
+        assertTrue(masked.contains("••••"))
+        assertFalse(masked.contains("UzI1Ni"))
+    }
+
+    @Test
+    fun roundRobin_cyclesAcrossActiveTokensAndSkipsExpired() = runTest {
+        val now = 1_750_000_000_000L
+        val pool = TokenPoolManager(repository = null)
+        pool.setTokensForTest(
+            listOf(
+                makeToken(1, "A", expiresAtMs = now + 60_000L),
+                makeToken(2, "B", expiresAtMs = now - 1_000L), // expired
+                makeToken(3, "C", enabled = false, status = TokenStatus.DISABLED),
+                makeToken(4, "D", expiresAtMs = now + 60_000L)
+            )
+        )
+
+        val first = pool.selectNextToken(nowMs = now)
+        val second = pool.selectNextToken(nowMs = now)
+        val third = pool.selectNextToken(nowMs = now)
+
+        assertEquals("A", first?.label)
+        assertEquals("D", second?.label)
+        assertEquals("A", third?.label)
+    }
+
+    @Test
+    fun autoEvictOn401_andCooldownRecoverOn429() = runTest {
+        val now = 1_750_000_000_000L
+        val pool = TokenPoolManager(repository = null)
+        val cfg = ProxyConfig(evictOnUnauthorized = true, rateLimitCooldownSeconds = 30)
+        pool.setTokensForTest(
+            listOf(
+                makeToken(1, "Tok1"),
+                makeToken(2, "Tok2")
+            )
+        )
+
+        // 401 should immediately evict Tok1
+        val failover401 = pool.recordTokenFailure(1, 401, 50, "Unauthorized", cfg, nowMs = now)
+        assertTrue(failover401)
+        val after401 = pool.getSnapshotTokens().first { it.id == 1L }
+        assertEquals(TokenStatus.INVALID, after401.status)
+
+        // 429 should put Tok2 into COOLDOWN
+        val failover429 = pool.recordTokenFailure(2, 429, 80, "Too Many Requests", cfg, nowMs = now)
+        assertTrue(failover429)
+        assertNull(pool.selectNextToken(nowMs = now + 5_000L))
+
+        // After 31s cooldown expires, Tok2 auto-recovers
+        val recovered = pool.selectNextToken(nowMs = now + 31_000L)
+        assertEquals("Tok2", recovered?.label)
+    }
+
+    @Test
+    fun upstreamValidation_blocksMetadataAndSelfLoop() {
+        val client = UpstreamClient()
+        assertNotNull(client.validateUpstreamUrl("http://169.254.169.254/latest", 8321))
+        assertNotNull(client.validateUpstreamUrl("http://127.0.0.1:8321", 8321))
+        assertNotNull(client.validateUpstreamUrl("http://example.com", 8321))
+        assertNull(client.validateUpstreamUrl("https://copilot.tencent.com", 8321))
+    }
+
+    private fun makeToken(
+        id: Long,
+        label: String,
+        enabled: Boolean = true,
+        status: TokenStatus = TokenStatus.ACTIVE,
+        expiresAtMs: Long? = null
+    ): TokenEntity = TokenEntity(
+        id = id,
+        label = label,
+        accessToken = "dummy_token_${id}_abcdefghijklmnop",
+        tokenHash = TokenParser.sha256("dummy_token_$id"),
+        maskedToken = "dummy_••••mnop",
+        enabled = enabled,
+        status = status,
+        expiresAtMs = expiresAtMs
+    )
+}
