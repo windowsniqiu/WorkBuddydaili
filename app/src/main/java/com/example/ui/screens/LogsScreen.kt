@@ -259,15 +259,33 @@ private fun FlatLogRow(
             maxLines = if (expanded) 8 else 2,
             overflow = TextOverflow.Ellipsis
         )
-        if (expanded && (log.tokenLabel.isNotBlank() || log.attemptCount > 1)) {
-            Text(
-                text = buildString {
-                    if (log.tokenLabel.isNotBlank()) append("Token: ${log.tokenLabel}")
-                    if (log.attemptCount > 1) append(" · 重试 ${log.attemptCount}")
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        if (expanded) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = buildString {
+                        if (log.tokenLabel.isNotBlank()) append("Token: ${log.tokenLabel}")
+                        if (log.attemptCount > 1) append(" · 重试 ${log.attemptCount}")
+                        if (log.tokenLabel.isBlank() && log.attemptCount <= 1) append("点击右侧可复制日志")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        val text = "[${log.level.name}] ${log.statusCode} ${log.method} ${log.path}\n${log.message}"
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(text))
+                    },
+                    modifier = Modifier.testTag("copy_log_${log.id}")
+                ) {
+                    Text("复制")
+                }
+            }
         }
     }
 }

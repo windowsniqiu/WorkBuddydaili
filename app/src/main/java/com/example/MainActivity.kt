@@ -129,6 +129,8 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
     val lanIp by viewModel.lanIp.collectAsStateWithLifecycle()
     val isProbing by viewModel.isProbing.collectAsStateWithLifecycle()
     val isRefreshingBalance by viewModel.isRefreshingBalance.collectAsStateWithLifecycle()
+    val isTestingChat by viewModel.isTestingChat.collectAsStateWithLifecycle()
+    val lastTestChatOutcome by viewModel.lastTestChatOutcome.collectAsStateWithLifecycle()
     val isImporting by viewModel.isImporting.collectAsStateWithLifecycle()
     val browserLoginState by viewModel.browserLoginState.collectAsStateWithLifecycle()
 
@@ -279,12 +281,15 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
                             lastError = lastError,
                             lanIp = lanIp,
                             isRefreshingBalance = isRefreshingBalance,
+                            isTestingChat = isTestingChat,
+                            lastTestChatOutcome = lastTestChatOutcome,
                             onToggleServer = handleToggleServer,
                             onCycleTheme = { viewModel.cycleThemeMode() },
                             onImportFile = handleImportFile,
                             onBrowserLogin = handleOpenBrowserLogin,
                             onOpenWebAdmin = handleOpenWebAdmin,
                             onRefreshAllBalances = { viewModel.refreshAllBalances() },
+                            onRunTestChat = { viewModel.runTestChat() },
                             onCopied = { viewModel.emitMessage(it) }
                         )
                         AppTab.TOKENS -> TokensScreen(

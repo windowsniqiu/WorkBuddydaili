@@ -61,6 +61,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isRefreshingBalance = MutableStateFlow(false)
     val isRefreshingBalance: StateFlow<Boolean> = _isRefreshingBalance.asStateFlow()
 
+    private val _isTestingChat = MutableStateFlow(false)
+    val isTestingChat: StateFlow<Boolean> = _isTestingChat.asStateFlow()
+
+    private val _lastTestChatOutcome = MutableStateFlow<com.example.proxy.TestChatOutcome?>(null)
+    val lastTestChatOutcome: StateFlow<com.example.proxy.TestChatOutcome?> = _lastTestChatOutcome.asStateFlow()
+
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
 
@@ -249,6 +255,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 emitMessage("批量检测完成：可用 $ok / 异常 ${results.size - ok}")
             } finally {
                 _isProbing.value = false
+            }
+        }
+    }
+
+    fun runTestChat(model: String = "auto") {
+        viewModelScope.launch {
+            _isTestingChat.value = true
+            try {
+                val token = ProxyRuntime.poolManager.selectNextToken()
+                if (token == null) {
+                    val outcome = com.example.proxy.TestChatOutcome(
+                        ok = false,
+                        statusCode = 0,
+                        latencyMs = 0L,
+                        model = model,
+                        endpoint = config.value.normalizedUpstream,
+                        message = "Token 池为空或无活跃 Token"
+                    )
+                    _lastTestChatOutcome.value = outcome
+                    emitMessage(outcome.message)
+                    return@launch
+                }
+                val res = ProxyRuntime.upstreamClient.runTestChat(token, config.value, model)
+                _lastTestChatOutcome.value = res
+                ProxyRuntime.poolManager.emitLog(
+                    ProxyLogEntity(
+                        level = if (res.ok) LogLevel.INFO else LogLevel.WARN,
+                        category = "TEST",
+                        method = "POST",
+                        path = res.endpoint,
+                        statusCode = res.statusCode,
+                        latencyMs = res.latencyMs,
+                        tokenLabel = token.label,
+                        message = if (res.ok) "对话测试成功 (${res.model}) · ${res.message}" else "对话测试失败 (${res.model}) · ${res.message}"
+                    )
+                )
+                emitMessage(if (res.ok) "测试成功 (${res.latencyMs}ms)" else "测试失败：${res.message.take(80)}")
+            } finally {
+                _isTestingChat.value = false
             }
         }
     }

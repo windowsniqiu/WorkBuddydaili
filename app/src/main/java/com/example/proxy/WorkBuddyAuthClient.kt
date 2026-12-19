@@ -67,7 +67,6 @@ class WorkBuddyAuthClient {
                 .header("Accept", "application/json")
                 .header("User-Agent", effectiveUa)
                 .header("X-Product", "SaaS")
-                .header("X-Requested-With", "XMLHttpRequest")
                 .header("X-Request-ID", java.util.UUID.randomUUID().toString())
                 .header("X-Domain", domainHost)
                 .header("X-IDE-Type", if (isIntl) "WorkBuddy" else "CLI")
@@ -112,7 +111,6 @@ class WorkBuddyAuthClient {
                 .header("Accept", "application/json")
                 .header("User-Agent", effectiveUa)
                 .header("X-Product", "SaaS")
-                .header("X-Requested-With", "XMLHttpRequest")
                 .header("X-Request-ID", java.util.UUID.randomUUID().toString())
                 .apply { if (domainHost.isNotBlank()) header("X-Domain", domainHost) }
                 .header("X-IDE-Type", if (isIntl) "WorkBuddy" else "CLI")

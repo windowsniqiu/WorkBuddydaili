@@ -47,7 +47,7 @@ object WorkBuddyProtocolAdapter {
     private val moshi = Moshi.Builder().build()
     private val anyAdapter = moshi.adapter(Any::class.java)
 
-    private const val DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant."
+    private const val DEFAULT_SYSTEM_PROMPT = "You are a helpful AI assistant."
 
     fun detectDialect(path: String): ClientApiDialect {
         val clean = path.trimEnd('/')
@@ -285,7 +285,9 @@ object WorkBuddyProtocolAdapter {
     }
 
     fun normalizeMessages(rawMessages: List<*>): List<Map<String, Any?>> {
-        val normalized = mutableListOf<Map<String, Any?>>()
+        val systemParts = mutableListOf<String>()
+        val nonSystem = mutableListOf<Map<String, Any?>>()
+
         for (entry in rawMessages) {
             val m = entry as? Map<*, *> ?: continue
             val copy = LinkedHashMap<String, Any?>()
@@ -293,21 +295,82 @@ object WorkBuddyProtocolAdapter {
 
             val rawRole = copy["role"]?.toString()?.lowercase().orEmpty()
             val mappedRole = if (rawRole == "developer") "system" else rawRole.ifBlank { "user" }
-            copy["role"] = mappedRole
 
-            // Ensure assistant messages carry reasoning_content for multi-turn thinking models
-            if (mappedRole == "assistant" && !copy.containsKey("reasoning_content")) {
+            if (mappedRole == "system") {
+                val sysText = extractTextFromAnthropicContent(copy["content"]).trim()
+                if (sysText.isNotEmpty()) {
+                    systemParts.add(sysText)
+                }
+                continue
+            }
+
+            copy["role"] = mappedRole
+            // Only backfill reasoning_content when tool_calls are present so non-reasoning models don't reject plain turns
+            if (mappedRole == "assistant" && copy.containsKey("tool_calls") && !copy.containsKey("reasoning_content")) {
                 copy["reasoning_content"] = ""
             }
-            normalized.add(copy)
+            nonSystem.add(copy)
         }
 
-        // WorkBuddy returns error 11128 if the first message is not role="system"
-        val firstRole = normalized.firstOrNull()?.get("role")?.toString()
-        if (firstRole != "system") {
-            normalized.add(0, mapOf("role" to "system", "content" to DEFAULT_SYSTEM_PROMPT))
+        val mergedSystem = if (systemParts.isNotEmpty()) {
+            systemParts.joinToString("\n\n")
+        } else {
+            DEFAULT_SYSTEM_PROMPT
         }
-        return normalized
+        return buildList {
+            // WorkBuddy returns error 11128 if the first message is not role="system"
+            add(mapOf("role" to "system", "content" to mergedSystem))
+            addAll(nonSystem)
+        }
+    }
+
+    /**
+     * Detects error payloads returned inside HTTP 200 JSON or SSE error frames.
+     */
+    fun extractEmbeddedError(bodyText: String): String? {
+        val trimmed = bodyText.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("{")) {
+            return parseErrorMap(trimmed)
+        }
+        var hasContent = false
+        var firstErr: String? = null
+        for (rawLine in trimmed.lineSequence()) {
+            val line = rawLine.trim()
+            if (!line.startsWith("data:")) continue
+            val data = line.removePrefix("data:").trim()
+            if (data.isEmpty() || data == "[DONE]") continue
+            if (data.contains("\"choices\"")) {
+                hasContent = true
+            } else if (firstErr == null && data.startsWith("{")) {
+                firstErr = parseErrorMap(data)
+            }
+        }
+        return if (!hasContent) firstErr else null
+    }
+
+    private fun parseErrorMap(json: String): String? {
+        return try {
+            val map = anyAdapter.fromJson(json) as? Map<*, *> ?: return null
+            if (map.containsKey("choices")) return null
+            val codeNum = when (val c = map["code"]) {
+                is Number -> c.toInt()
+                is String -> c.toIntOrNull()
+                else -> null
+            }
+            val errObj = map["error"]
+            if (codeNum != null && codeNum != 0 && codeNum != 200) {
+                val msg = (map["message"] ?: map["msg"] ?: "").toString().take(200)
+                return "code=$codeNum ${msg.ifBlank { "" }}".trim()
+            }
+            if (errObj is Map<*, *>) {
+                val msg = (errObj["message"] ?: errObj["code"] ?: "error").toString().take(200)
+                return msg
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun aggregateSseStream(sseText: String, fallbackModel: String): AggregatedChatCompletion {
@@ -601,6 +664,17 @@ object WorkBuddyProtocolAdapter {
         "store",
         "stream_options",
         "max_completion_tokens",
-        "metadata"
+        "metadata",
+        "service_tier",
+        "prompt_cache_key",
+        "safety_identifier",
+        "verbosity",
+        "logprobs",
+        "top_logprobs",
+        "logit_bias",
+        "n",
+        "user",
+        "parallel_tool_calls",
+        "include_reasoning"
     )
 }

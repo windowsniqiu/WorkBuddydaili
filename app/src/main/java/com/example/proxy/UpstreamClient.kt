@@ -36,6 +36,15 @@ data class TokenRefreshResult(
     val message: String = ""
 )
 
+data class TestChatOutcome(
+    val ok: Boolean,
+    val statusCode: Int,
+    val latencyMs: Long,
+    val model: String,
+    val endpoint: String,
+    val message: String
+)
+
 data class BalancePackageItem(
     val name: String,
     val remain: Double,
@@ -208,7 +217,6 @@ class UpstreamClient {
         builder.header("Authorization", "Bearer ${token.accessToken}")
         builder.header("User-Agent", effectiveUa)
         builder.header("X-Product", "SaaS")
-        builder.header("X-Requested-With", "XMLHttpRequest")
         if (domainHost.isNotBlank()) {
             builder.header("X-Domain", domainHost)
         }
@@ -344,6 +352,77 @@ class UpstreamClient {
                 TokenRefreshResult(false, message = "刷新网络异常：${e.javaClass.simpleName}")
             }
         }
+
+    /**
+     * Runs a real end-to-end minimal chat completion request to diagnose exact upstream responses.
+     */
+    suspend fun runTestChat(
+        token: TokenEntity,
+        config: ProxyConfig,
+        model: String = "auto"
+    ): TestChatOutcome = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
+        val baseUrl = resolveBaseUrlForToken(token, config)
+        val validationError = validateUpstreamUrl(baseUrl, config.port)
+        if (validationError != null) {
+            return@withContext TestChatOutcome(false, 0, 0L, model, baseUrl, validationError)
+        }
+        val targetPath = if (config.rewriteV1ToV2) "/v2/chat/completions" else "/v1/chat/completions"
+        val endpoint = "$baseUrl$targetPath"
+        val rawBody = anyAdapter.toJson(
+            mapOf(
+                "model" to model.ifBlank { "auto" },
+                "stream" to true,
+                "max_tokens" to 64,
+                "messages" to listOf(
+                    mapOf("role" to "system", "content" to "You are a helpful AI assistant."),
+                    mapOf("role" to "user", "content" to "你好，请只回复OK")
+                )
+            )
+        ).toByteArray(Charsets.UTF_8)
+
+        val adapted = WorkBuddyProtocolAdapter.adaptRequest("POST", targetPath, null, rawBody, config.rewriteV1ToV2)
+        try {
+            forwardRequest(
+                method = "POST",
+                targetPathWithQuery = adapted.targetPath,
+                incomingHeaders = mapOf("content-type" to "application/json; charset=utf-8"),
+                bodyBytes = adapted.upstreamBody,
+                token = token,
+                config = config
+            ).use { resp ->
+                val latency = System.currentTimeMillis() - startMs
+                val bodyText = resp.body?.string().orEmpty()
+                if (resp.code in 200..299) {
+                    val sseErr = WorkBuddyProtocolAdapter.extractEmbeddedError(bodyText)
+                    if (sseErr != null) {
+                        return@withContext TestChatOutcome(false, resp.code, latency, model, endpoint, "上游返回错误：$sseErr")
+                    }
+                    val agg = WorkBuddyProtocolAdapter.aggregateSseStream(bodyText, model)
+                    val reply = agg.content.ifBlank { agg.reasoningContent }.trim().take(120)
+                    return@withContext if (reply.isNotBlank()) {
+                        TestChatOutcome(true, resp.code, latency, agg.model, endpoint, "回复：$reply")
+                    } else {
+                        val snippet = bodyText.replace('\n', ' ').replace('\r', ' ').trim().take(200)
+                        TestChatOutcome(false, resp.code, latency, model, endpoint, "返回为空：$snippet")
+                    }
+                }
+                val snippet = bodyText.replace('\n', ' ').replace('\r', ' ').trim().take(240)
+                TestChatOutcome(
+                    ok = false,
+                    statusCode = resp.code,
+                    latencyMs = latency,
+                    model = model,
+                    endpoint = endpoint,
+                    message = "HTTP ${resp.code}${if (snippet.isNotBlank()) " · $snippet" else ""}"
+                )
+            }
+        } catch (e: Exception) {
+            val latency = System.currentTimeMillis() - startMs
+            val detail = e.message?.take(160)?.let { " ($it)" }.orEmpty()
+            TestChatOutcome(false, 0, latency, model, endpoint, "网络异常：${e.javaClass.simpleName}$detail")
+        }
+    }
 
     /**
      * Probes token validity using real workbuddy2api-panel endpoints:

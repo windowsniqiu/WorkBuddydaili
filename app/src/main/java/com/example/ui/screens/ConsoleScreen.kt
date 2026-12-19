@@ -44,8 +44,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,6 +55,7 @@ import com.example.R
 import com.example.data.ProxyConfig
 import com.example.data.ThemeMode
 import com.example.proxy.PoolStatsSnapshot
+import com.example.proxy.TestChatOutcome
 import com.example.proxy.UpstreamClient
 import com.example.ui.components.AutoFitText
 import com.example.ui.components.CompactButtonPadding
@@ -72,12 +75,15 @@ fun ConsoleScreen(
     lastError: String?,
     lanIp: String?,
     isRefreshingBalance: Boolean,
+    isTestingChat: Boolean,
+    lastTestChatOutcome: TestChatOutcome?,
     onToggleServer: () -> Unit,
     onCycleTheme: () -> Unit,
     onImportFile: () -> Unit,
     onBrowserLogin: () -> Unit,
     onOpenWebAdmin: () -> Unit,
     onRefreshAllBalances: () -> Unit,
+    onRunTestChat: () -> Unit,
     onCopied: (String) -> Unit
 ) {
     val sem = AppTheme.semantic
@@ -357,44 +363,92 @@ fun ConsoleScreen(
 
             // Quick Actions Row (clean minimal buttons)
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onBrowserLogin,
-                        contentPadding = CompactButtonPadding,
-                        modifier = Modifier
-                            .weight(1.25f)
-                            .height(48.dp)
-                            .testTag("quick_browser_login_button")
+                val clipboard = LocalClipboardManager.current
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        AutoFitText(text = "浏览器登录", maxFontSize = 13.sp, minFontSize = 9.5.sp)
+                        OutlinedButton(
+                            onClick = onBrowserLogin,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .height(48.dp)
+                                .testTag("quick_browser_login_button")
+                        ) {
+                            AutoFitText(text = "浏览器登录", maxFontSize = 12.5.sp, minFontSize = 9.5.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onRunTestChat,
+                            enabled = !isTestingChat && stats.totalTokens > 0,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("test_chat_button")
+                        ) {
+                            AutoFitText(text = if (isTestingChat) "测试中" else "测试对话", maxFontSize = 12.5.sp, minFontSize = 9.5.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onImportFile,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .height(48.dp)
+                                .testTag("quick_import_button")
+                        ) {
+                            AutoFitText(text = "导入", maxFontSize = 12.5.sp, minFontSize = 9.5.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenWebAdmin,
+                            enabled = isRunning,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .height(48.dp)
+                                .testTag("quick_open_admin_button")
+                        ) {
+                            AutoFitText(text = "后台", maxFontSize = 12.5.sp, minFontSize = 9.5.sp)
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onImportFile,
-                        contentPadding = CompactButtonPadding,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("quick_import_button")
-                    ) {
-                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        AutoFitText(text = "导入", maxFontSize = 13.sp, minFontSize = 9.5.sp)
-                    }
-                    OutlinedButton(
-                        onClick = onOpenWebAdmin,
-                        enabled = isRunning,
-                        contentPadding = CompactButtonPadding,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("quick_open_admin_button")
-                    ) {
-                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        AutoFitText(text = "后台", maxFontSize = 13.sp, minFontSize = 9.5.sp)
+
+                    if (isTestingChat) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    } else if (lastTestChatOutcome != null) {
+                        TelemetryCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (lastTestChatOutcome.ok) {
+                                        "对话测试正常 · ${lastTestChatOutcome.latencyMs}ms"
+                                    } else {
+                                        "对话测试失败 · ${lastTestChatOutcome.latencyMs}ms"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (lastTestChatOutcome.ok) sem.healthy else sem.danger,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        val diag = "${lastTestChatOutcome.endpoint}\nmodel=${lastTestChatOutcome.model}\n${lastTestChatOutcome.message}"
+                                        clipboard.setText(AnnotatedString(diag))
+                                        onCopied("已复制测试详情")
+                                    },
+                                    modifier = Modifier.testTag("copy_test_chat_result")
+                                ) {
+                                    Text("复制")
+                                }
+                            }
+                            Text(
+                                text = lastTestChatOutcome.message,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }

@@ -262,8 +262,30 @@ class TokenParserAndPoolTest {
         assertFalse(json.contains("max_completion_tokens"))
         assertFalse(json.contains("\"developer\""))
         assertTrue(json.contains("\"role\":\"system\""))
-        assertTrue(json.contains("\"reasoning_content\":\"\""))
+        assertFalse(json.contains("\"reasoning_content\""))
         assertFalse(json.contains("\"store\""))
+
+        // Assistant with tool_calls should receive reasoning_content backfill; multiple system/developer merged
+        val withTools = """
+            {
+              "model": "auto",
+              "messages": [
+                {"role": "system", "content": "rule 1"},
+                {"role": "developer", "content": "rule 2"},
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]}
+              ]
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val withToolsJson = com.example.proxy.WorkBuddyProtocolAdapter.adaptRequest(
+            "POST", "/v1/chat/completions", null, withTools, true
+        ).upstreamBody.toString(Charsets.UTF_8)
+        assertTrue(withToolsJson.contains("rule 1\\n\\nrule 2"))
+        assertTrue(withToolsJson.contains("\"reasoning_content\":\"\""))
+        assertTrue(
+            com.example.proxy.WorkBuddyProtocolAdapter.extractEmbeddedError("""{"code":11128,"msg":"request illegal"}""")
+                ?.contains("11128") == true
+        )
 
         // Leading system message injected when first message is user
         val userOnly = """{"model":"auto","messages":[{"role":"user","content":"ping"}]}""".toByteArray(Charsets.UTF_8)
