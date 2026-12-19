@@ -32,6 +32,26 @@ object WebAdminHtml {
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
   }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --surface-high: #eef2f7;
+      --outline: #d5dde8;
+      --text: #0f172a;
+      --muted: #64748b;
+      --dim: #94a3b8;
+      --primary: #0d9488;
+      --primary-bg: #ccfbf1;
+      --blue: #2563eb;
+      --green: #047857;
+      --green-bg: #d1fae5;
+      --amber: #b45309;
+      --amber-bg: #fef3c7;
+      --red: #be123c;
+      --red-bg: #ffe4e6;
+    }
+  }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0; background: var(--bg); color: var(--text);

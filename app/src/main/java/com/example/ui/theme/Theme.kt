@@ -1,52 +1,91 @@
 package com.example.ui.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
+@Immutable
+data class SemanticColors(
+    val healthy: Color,
+    val healthyContainer: Color,
+    val cooldown: Color,
+    val cooldownContainer: Color,
+    val danger: Color,
+    val dangerContainer: Color,
+    val info: Color,
+    val infoContainer: Color
+)
+
+private val DarkSemanticColors = SemanticColors(
+    healthy = HealthyFgDark,
+    healthyContainer = HealthyBgDark,
+    cooldown = CooldownFgDark,
+    cooldownContainer = CooldownBgDark,
+    danger = ErrorFgDark,
+    dangerContainer = ErrorBgDark,
+    info = InfoFgDark,
+    infoContainer = InfoBgDark
+)
+
+private val LightSemanticColors = SemanticColors(
+    healthy = HealthyFgLight,
+    healthyContainer = HealthyBgLight,
+    cooldown = CooldownFgLight,
+    cooldownContainer = CooldownBgLight,
+    danger = ErrorFgLight,
+    dangerContainer = ErrorBgLight,
+    info = InfoFgLight,
+    infoContainer = InfoBgLight
+)
+
+val LocalSemanticColors = staticCompositionLocalOf { LightSemanticColors }
+
 private val DarkColorScheme = darkColorScheme(
-    primary = TealPrimary,
-    onPrimary = TealOnPrimary,
-    primaryContainer = TealContainer,
-    onPrimaryContainer = TealOnContainer,
-    secondary = CobaltSecondary,
-    onSecondary = CobaltOnSecondary,
-    secondaryContainer = CobaltContainer,
-    onSecondaryContainer = CobaltOnContainer,
-    tertiary = VioletAccent,
-    background = SlateBg,
-    onBackground = TextPrimary,
-    surface = SlateSurface,
-    onSurface = TextPrimary,
-    surfaceVariant = SlateSurfaceHigh,
-    onSurfaceVariant = TextSecondary,
-    surfaceContainerLowest = SlateBg,
-    surfaceContainerLow = SlateSurface,
-    surfaceContainer = SlateSurface,
-    surfaceContainerHigh = SlateSurfaceHigh,
-    surfaceContainerHighest = SlateSurfaceHighest,
-    outline = SlateOutline,
-    outlineVariant = SlateOutlineSubtle,
-    error = CoralError,
+    primary = DarkPrimary,
+    onPrimary = DarkOnPrimary,
+    primaryContainer = DarkPrimaryContainer,
+    onPrimaryContainer = DarkOnPrimaryContainer,
+    secondary = DarkSecondary,
+    onSecondary = DarkOnSecondary,
+    secondaryContainer = DarkSecondaryContainer,
+    onSecondaryContainer = DarkOnSecondaryContainer,
+    background = DarkBg,
+    onBackground = DarkTextPrimary,
+    surface = DarkSurface,
+    onSurface = DarkTextPrimary,
+    surfaceVariant = DarkSurfaceHigh,
+    onSurfaceVariant = DarkTextSecondary,
+    surfaceContainerLowest = DarkBg,
+    surfaceContainerLow = DarkSurface,
+    surfaceContainer = DarkSurface,
+    surfaceContainerHigh = DarkSurfaceHigh,
+    surfaceContainerHighest = DarkSurfaceHighest,
+    outline = DarkOutline,
+    outlineVariant = DarkOutlineSubtle,
+    error = ErrorFgDark,
     onError = Color(0xFF4C0519),
-    errorContainer = CoralContainer,
+    errorContainer = ErrorBgDark,
     onErrorContainer = Color(0xFFFECDD3)
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = TealPrimaryLight,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFCCFBF1),
-    onPrimaryContainer = Color(0xFF042F2E),
-    secondary = CobaltSecondaryLight,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDBEAFE),
-    onSecondaryContainer = Color(0xFF1E3A8A),
+    primary = LightPrimary,
+    onPrimary = LightOnPrimary,
+    primaryContainer = LightPrimaryContainer,
+    onPrimaryContainer = LightOnPrimaryContainer,
+    secondary = LightSecondary,
+    onSecondary = LightOnSecondary,
+    secondaryContainer = LightSecondaryContainer,
+    onSecondaryContainer = LightOnSecondaryContainer,
     background = LightBg,
     onBackground = LightTextPrimary,
     surface = LightSurface,
@@ -56,34 +95,42 @@ private val LightColorScheme = lightColorScheme(
     surfaceContainerLowest = LightSurface,
     surfaceContainerLow = LightSurface,
     surfaceContainer = LightSurfaceHigh,
-    surfaceContainerHigh = Color(0xFFE2E8F0),
-    surfaceContainerHighest = Color(0xFFCBD5E1),
+    surfaceContainerHigh = LightSurfaceHigh,
+    surfaceContainerHighest = LightSurfaceHighest,
     outline = LightOutline,
-    outlineVariant = Color(0xFFE2E8F0),
-    error = Color(0xFFBE123C),
+    outlineVariant = LightOutlineSubtle,
+    error = ErrorFgLight,
     onError = Color.White,
-    errorContainer = Color(0xFFFFE4E6),
+    errorContainer = ErrorBgLight,
     onErrorContainer = Color(0xFF881337)
 )
 
 val AppShapes = Shapes(
     small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(18.dp),
-    extraLarge = RoundedCornerShape(24.dp)
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp)
 )
+
+object AppTheme {
+    val semantic: SemanticColors
+        @Composable get() = LocalSemanticColors.current
+}
 
 @Composable
 fun WorkBuddyProxyTheme(
-    darkTheme: Boolean = true,
+    darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+    val semantics = if (darkTheme) DarkSemanticColors else LightSemanticColors
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        shapes = AppShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalSemanticColors provides semantics) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            shapes = AppShapes,
+            content = content
+        )
+    }
 }

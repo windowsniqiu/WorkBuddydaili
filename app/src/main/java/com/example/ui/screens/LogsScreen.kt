@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +22,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,15 +45,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.LogLevel
 import com.example.data.ProxyLogEntity
-import com.example.ui.components.TelemetryCard
-import com.example.ui.theme.AmberContainer
-import com.example.ui.theme.AmberCooldown
-import com.example.ui.theme.CobaltContainer
-import com.example.ui.theme.CobaltSecondary
-import com.example.ui.theme.CoralContainer
-import com.example.ui.theme.CoralError
-import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldHealthy
+import com.example.ui.theme.AppTheme
 import com.example.ui.theme.MonoFontFamily
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -62,9 +54,9 @@ import java.util.Locale
 private enum class LogFilter(val label: String) {
     ALL("全部"),
     OK("2xx"),
-    WARN("告警/4xx"),
-    ERROR("错误/5xx"),
-    TOKEN("Token 事件")
+    WARN("告警"),
+    ERROR("错误"),
+    TOKEN("Token")
 }
 
 @Composable
@@ -72,6 +64,7 @@ fun LogsScreen(
     logs: List<ProxyLogEntity>,
     onClearLogs: () -> Unit
 ) {
+    val sem = AppTheme.semantic
     var filter by remember { mutableStateOf(LogFilter.ALL) }
     var search by remember { mutableStateOf("") }
     var expandedLogId by remember { mutableStateOf<Long?>(null) }
@@ -100,9 +93,9 @@ fun LogsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 760.dp),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .widthIn(max = 680.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
                 Row(
@@ -110,17 +103,7 @@ fun LogsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = "实时运行日志",
-                            style = MaterialTheme.typography.headlineMedium
-                        )
-                        Text(
-                            text = "已自动脱敏，日志中不会出现完整 access_token",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text("运行日志", style = MaterialTheme.typography.headlineMedium)
                     IconButton(
                         onClick = onClearLogs,
                         enabled = logs.isNotEmpty(),
@@ -129,7 +112,7 @@ fun LogsScreen(
                         Icon(
                             imageVector = Icons.Rounded.DeleteSweep,
                             contentDescription = stringResource(R.string.cd_clear_logs),
-                            tint = if (logs.isNotEmpty()) CoralError else MaterialTheme.colorScheme.outline
+                            tint = if (logs.isNotEmpty()) sem.danger else MaterialTheme.colorScheme.outline
                         )
                     }
                 }
@@ -139,7 +122,7 @@ fun LogsScreen(
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text("搜索路径、Token 标签或错误信息") },
+                    placeholder = { Text("搜索路径、标签或信息") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.cd_search)) },
                     singleLine = true,
                     modifier = Modifier
@@ -149,7 +132,7 @@ fun LogsScreen(
             }
 
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(LogFilter.entries) { item ->
                         FilterChip(
                             selected = filter == item,
@@ -163,151 +146,128 @@ fun LogsScreen(
 
             if (filteredLogs.isEmpty()) {
                 item {
-                    TelemetryCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Terminal,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(38.dp)
-                            )
-                            Text(
-                                text = "暂无日志记录",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = "启动代理并发起请求或导入 Token 后将在此实时显示",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 44.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text(
+                            text = "暂无日志",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             } else {
                 items(filteredLogs, key = { it.id }) { log ->
-                    LogEntryCard(
+                    FlatLogRow(
                         log = log,
                         expanded = expandedLogId == log.id,
                         onClick = {
                             expandedLogId = if (expandedLogId == log.id) null else log.id
                         }
                     )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
-
-            item { Spacer(modifier = Modifier.height(10.dp)) }
+            item { Spacer(modifier = Modifier.height(8.dp)) }
         }
     }
 }
 
 @Composable
-private fun LogEntryCard(
+private fun FlatLogRow(
     log: ProxyLogEntity,
     expanded: Boolean,
     onClick: () -> Unit
 ) {
+    val sem = AppTheme.semantic
     val timeStr = remember(log.timestampMs) {
         SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(log.timestampMs))
     }
     val (levelBg, levelFg) = when (log.level) {
-        LogLevel.INFO -> CobaltContainer to CobaltSecondary
-        LogLevel.WARN -> AmberContainer to AmberCooldown
-        LogLevel.ERROR -> CoralContainer to CoralError
+        LogLevel.INFO -> sem.infoContainer to sem.info
+        LogLevel.WARN -> sem.cooldownContainer to sem.cooldown
+        LogLevel.ERROR -> sem.dangerContainer to sem.danger
     }
 
-    Surface(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = timeStr,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Surface(shape = RoundedCornerShape(6.dp), color = levelBg) {
-                    Text(
-                        text = log.level.name,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = levelFg,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-                if (log.statusCode > 0) {
-                    val (cBg, cFg) = when {
-                        log.statusCode < 400 -> EmeraldContainer to EmeraldHealthy
-                        log.statusCode < 500 -> AmberContainer to AmberCooldown
-                        else -> CoralContainer to CoralError
-                    }
-                    Surface(shape = RoundedCornerShape(6.dp), color = cBg) {
-                        Text(
-                            text = log.statusCode.toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = cFg,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                if (log.path.isNotBlank()) {
-                    Text(
-                        text = "${log.method} ${log.path}".trim(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    Text(
-                        text = log.category,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (log.latencyMs > 0L) {
-                    Text(
-                        text = "${log.latencyMs}ms",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             Text(
-                text = log.message,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = if (expanded) 10 else 2,
-                overflow = TextOverflow.Ellipsis
+                text = timeStr,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-
-            if (expanded && (log.tokenLabel.isNotBlank() || log.clientIp.isNotBlank() || log.attemptCount > 1)) {
+            Surface(shape = RoundedCornerShape(6.dp), color = levelBg) {
                 Text(
-                    text = buildString {
-                        if (log.tokenLabel.isNotBlank()) append("Token: ${log.tokenLabel}   ")
-                        if (log.attemptCount > 1) append("重试次数: ${log.attemptCount}   ")
-                        if (log.clientIp.isNotBlank()) append("客户端: ${log.clientIp}")
-                    },
+                    text = log.level.name,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = levelFg,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
+            if (log.statusCode > 0) {
+                val codeColor = when {
+                    log.statusCode < 400 -> sem.healthy
+                    log.statusCode < 500 -> sem.cooldown
+                    else -> sem.danger
+                }
+                Text(
+                    text = log.statusCode.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = codeColor
+                )
+            }
+            Text(
+                text = if (log.path.isNotBlank()) "${log.method} ${log.path}".trim() else log.category,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (log.latencyMs > 0L) {
+                Text(
+                    text = "${log.latencyMs}ms",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+        Text(
+            text = log.message,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = if (expanded) 8 else 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (expanded && (log.tokenLabel.isNotBlank() || log.attemptCount > 1)) {
+            Text(
+                text = buildString {
+                    if (log.tokenLabel.isNotBlank()) append("Token: ${log.tokenLabel}")
+                    if (log.attemptCount > 1) append(" · 重试 ${log.attemptCount}")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

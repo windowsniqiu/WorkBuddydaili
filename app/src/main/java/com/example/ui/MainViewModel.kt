@@ -33,13 +33,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         ProxyRuntime.ensureInitialized(application)
-        viewModelScope.launch {
-            while (isActive) {
-                ProxyRuntime.poolManager.publishStats()
-                _lanIp.value = withContext(Dispatchers.IO) { NetworkUtils.getLocalLanIpv4() }
-                delay(2_000L)
-            }
-        }
     }
 
     val config: StateFlow<ProxyConfig> = ProxyRuntime.config
@@ -64,6 +57,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiMessages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val uiMessages: SharedFlow<String> = _uiMessages.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            while (isActive) {
+                ProxyRuntime.poolManager.publishStats()
+                _lanIp.value = withContext(Dispatchers.IO) { NetworkUtils.getLocalLanIpv4() }
+                delay(2_000L)
+            }
+        }
+    }
 
     fun toggleServer(context: Context) {
         if (isServerRunning.value) {
@@ -110,6 +113,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = config.value.copy(proxyApiKey = "wb-" + ProxyConfigStore.generateSecureToken(24))
         ProxyRuntime.updateConfig(next)
         emitMessage("已生成新的 Proxy API Key")
+    }
+
+    fun setThemeMode(mode: com.example.data.ThemeMode) {
+        ProxyRuntime.updateConfig(config.value.copy(themeMode = mode))
+    }
+
+    fun cycleThemeMode() {
+        val modes = com.example.data.ThemeMode.entries
+        val next = modes[(modes.indexOf(config.value.themeMode) + 1) % modes.size]
+        setThemeMode(next)
+        emitMessage("外观：${next.labelZh}")
     }
 
     fun importFiles(context: Context, uris: List<Uri>) {

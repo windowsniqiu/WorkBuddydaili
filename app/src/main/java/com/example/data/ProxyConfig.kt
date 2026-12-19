@@ -3,6 +3,12 @@ package com.example.data
 import android.content.Context
 import java.security.SecureRandom
 
+enum class ThemeMode(val labelZh: String) {
+    SYSTEM("跟随系统"),
+    LIGHT("浅色"),
+    DARK("深色")
+}
+
 data class ProxyConfig(
     val bindHost: String = "127.0.0.1",
     val port: Int = 8321,
@@ -19,16 +25,16 @@ data class ProxyConfig(
     val requestTimeoutSeconds: Int = 120,
     val customUserAgent: String = "WorkBuddy/1.0 ProxyGateway",
     val defaultDomain: String = "",
-    val darkTheme: Boolean = true
+    val themeMode: ThemeMode = ThemeMode.SYSTEM
 ) {
     val normalizedUpstream: String
         get() = upstreamBaseUrl.trim().trimEnd('/')
 
     companion object {
         val UPSTREAM_PRESETS = listOf(
-            "WorkBuddy / CodeBuddy 国内" to "https://copilot.tencent.com",
-            "WorkBuddy 国际站" to "https://www.workbuddy.ai",
-            "CodeBuddy 国际站" to "https://www.codebuddy.ai"
+            "WorkBuddy 国内" to "https://copilot.tencent.com",
+            "WorkBuddy 国际" to "https://www.workbuddy.ai",
+            "CodeBuddy 国际" to "https://www.codebuddy.ai"
         )
     }
 }
@@ -45,6 +51,10 @@ class ProxyConfigStore(context: Context) {
             adminPass = generateSecureToken(16)
             prefs.edit().putString(KEY_ADMIN_PASSWORD, adminPass).apply()
         }
+        val modeName = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
+        val themeMode = runCatching { ThemeMode.valueOf(modeName ?: ThemeMode.SYSTEM.name) }
+            .getOrDefault(ThemeMode.SYSTEM)
+
         return ProxyConfig(
             bindHost = prefs.getString(KEY_BIND_HOST, "127.0.0.1") ?: "127.0.0.1",
             port = prefs.getInt(KEY_PORT, 8321).coerceIn(1024, 65535),
@@ -63,7 +73,7 @@ class ProxyConfigStore(context: Context) {
             customUserAgent = prefs.getString(KEY_USER_AGENT, "WorkBuddy/1.0 ProxyGateway")
                 ?: "WorkBuddy/1.0 ProxyGateway",
             defaultDomain = prefs.getString(KEY_DEFAULT_DOMAIN, "").orEmpty(),
-            darkTheme = prefs.getBoolean(KEY_DARK_THEME, true)
+            themeMode = themeMode
         )
     }
 
@@ -85,7 +95,7 @@ class ProxyConfigStore(context: Context) {
             .putInt(KEY_TIMEOUT_SEC, config.requestTimeoutSeconds.coerceIn(15, 300))
             .putString(KEY_USER_AGENT, config.customUserAgent.trim())
             .putString(KEY_DEFAULT_DOMAIN, config.defaultDomain.trim())
-            .putBoolean(KEY_DARK_THEME, config.darkTheme)
+            .putString(KEY_THEME_MODE, config.themeMode.name)
             .apply()
     }
 
@@ -106,7 +116,7 @@ class ProxyConfigStore(context: Context) {
         private const val KEY_TIMEOUT_SEC = "timeout_sec"
         private const val KEY_USER_AGENT = "user_agent"
         private const val KEY_DEFAULT_DOMAIN = "default_domain"
-        private const val KEY_DARK_THEME = "dark_theme"
+        private const val KEY_THEME_MODE = "theme_mode"
 
         private val secureRandom = SecureRandom()
         private const val CHARSET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"

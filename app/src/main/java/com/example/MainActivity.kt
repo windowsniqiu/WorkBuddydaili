@@ -3,15 +3,18 @@ package com.example
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -53,6 +56,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ThemeMode
 import com.example.proxy.ProxyRuntime
 import com.example.ui.MainViewModel
 import com.example.ui.components.PasteImportDialog
@@ -85,7 +89,24 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val config by viewModel.config.collectAsStateWithLifecycle()
-            WorkBuddyProxyTheme(darkTheme = config.darkTheme) {
+            val systemDark = isSystemInDarkTheme()
+            val isDark = when (config.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+
+            // Keep system status bar & navigation bar icons readable in both light and dark modes
+            LaunchedEffect(isDark) {
+                val barStyle = if (isDark) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
+
+            WorkBuddyProxyTheme(darkTheme = isDark) {
                 WorkBuddyProxyApp(viewModel = viewModel)
             }
         }
@@ -115,7 +136,6 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
         }
     }
 
-    // Zero-permission SAF multi-file picker for access_token files
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
@@ -124,11 +144,9 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
         }
     }
 
-    // Runtime notification permission request on Android 13+ when starting foreground proxy service
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        // Foreground service still runs cleanly even if notifications are denied
         viewModel.toggleServer(context)
     }
 
@@ -225,11 +243,10 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
                             isRunning = isRunning,
                             lastError = lastError,
                             lanIp = lanIp,
-                            isProbing = isProbing,
                             onToggleServer = handleToggleServer,
+                            onCycleTheme = { viewModel.cycleThemeMode() },
                             onImportFile = handleImportFile,
                             onOpenWebAdmin = handleOpenWebAdmin,
-                            onProbeAll = { viewModel.probeAllTokens() },
                             onCopied = { viewModel.emitMessage(it) }
                         )
                         AppTab.TOKENS -> TokensScreen(
@@ -255,6 +272,7 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
                             config = config,
                             isServerRunning = isRunning,
                             lanIp = lanIp,
+                            onSetThemeMode = { viewModel.setThemeMode(it) },
                             onSaveConfig = { newCfg, restart ->
                                 viewModel.saveConfig(newCfg, restartIfRunning = restart, context = context)
                             },

@@ -54,12 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.TokenStatus
-import com.example.ui.theme.AmberContainer
-import com.example.ui.theme.AmberCooldown
-import com.example.ui.theme.CoralContainer
-import com.example.ui.theme.CoralError
-import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldHealthy
+import com.example.ui.theme.AppTheme
 import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.delay
 
@@ -74,8 +69,7 @@ fun TelemetryCard(
         modifier = modifier,
         shape = MaterialTheme.shapes.large,
         color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
-        tonalElevation = 1.dp
+        border = BorderStroke(1.dp, borderColor)
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -89,10 +83,11 @@ fun TokenStatusBadge(
     status: TokenStatus,
     modifier: Modifier = Modifier
 ) {
+    val sem = AppTheme.semantic
     val (bg, fg) = when (status) {
-        TokenStatus.ACTIVE -> EmeraldContainer to EmeraldHealthy
-        TokenStatus.COOLDOWN -> AmberContainer to AmberCooldown
-        TokenStatus.EXPIRED, TokenStatus.INVALID -> CoralContainer to CoralError
+        TokenStatus.ACTIVE -> sem.healthyContainer to sem.healthy
+        TokenStatus.COOLDOWN -> sem.cooldownContainer to sem.cooldown
+        TokenStatus.EXPIRED, TokenStatus.INVALID -> sem.dangerContainer to sem.danger
         TokenStatus.DISABLED -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(
@@ -101,19 +96,19 @@ fun TokenStatusBadge(
         color = bg
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(6.dp)
+                    .size(5.dp)
                     .clip(CircleShape)
                     .background(fg)
             )
             Text(
                 text = status.labelZh,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                 color = fg,
                 maxLines = 1
             )
@@ -132,22 +127,15 @@ fun SparklineChart(
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val topPad = 8.dp.toPx()
-        val bottomPad = 6.dp.toPx()
+        val topPad = 6.dp.toPx()
+        val bottomPad = 4.dp.toPx()
         val chartH = (h - topPad - bottomPad).coerceAtLeast(1f)
         val maxVal = (safeData.maxOrNull() ?: 1).coerceAtLeast(1).toFloat()
 
-        // Subtle baseline & mid grid lines
         drawLine(
-            color = gridColor.copy(alpha = 0.5f),
+            color = gridColor,
             start = Offset(0f, h - bottomPad),
             end = Offset(w, h - bottomPad),
-            strokeWidth = 1.dp.toPx()
-        )
-        drawLine(
-            color = gridColor.copy(alpha = 0.28f),
-            start = Offset(0f, topPad + chartH / 2f),
-            end = Offset(w, topPad + chartH / 2f),
             strokeWidth = 1.dp.toPx()
         )
 
@@ -173,27 +161,13 @@ fun SparklineChart(
         drawPath(
             path = fillPath,
             brush = Brush.verticalGradient(
-                colors = listOf(lineColor.copy(alpha = 0.32f), lineColor.copy(alpha = 0.01f))
+                colors = listOf(lineColor.copy(alpha = 0.22f), Color.Transparent)
             )
         )
         drawPath(
             path = linePath,
             color = lineColor,
-            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-
-        // Live endpoint dot
-        val lastX = (safeData.size - 1) * stepX
-        val lastY = topPad + chartH * (1f - (safeData.last() / maxVal))
-        drawCircle(
-            color = lineColor.copy(alpha = 0.28f),
-            radius = 7.dp.toPx(),
-            center = Offset(lastX, lastY)
-        )
-        drawCircle(
-            color = lineColor,
-            radius = 3.5.dp.toPx(),
-            center = Offset(lastX, lastY)
+            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
     }
 }
@@ -206,6 +180,7 @@ fun PoolDistributionBar(
     disabled: Int,
     modifier: Modifier = Modifier
 ) {
+    val sem = AppTheme.semantic
     val total = (active + cooldown + abnormal + disabled).coerceAtLeast(1)
     val trackBg = MaterialTheme.colorScheme.surfaceContainerHighest
     val disabledColor = MaterialTheme.colorScheme.outline
@@ -213,43 +188,23 @@ fun PoolDistributionBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(8.dp)
+            .height(6.dp)
             .clip(RoundedCornerShape(99.dp))
             .background(trackBg)
     ) {
         if (active + cooldown + abnormal + disabled > 0) {
             Row(modifier = Modifier.fillMaxSize()) {
                 if (active > 0) {
-                    Box(
-                        modifier = Modifier
-                            .weight(active.toFloat() / total)
-                            .fillMaxSize()
-                            .background(EmeraldHealthy)
-                    )
+                    Box(Modifier.weight(active.toFloat() / total).fillMaxSize().background(sem.healthy))
                 }
                 if (cooldown > 0) {
-                    Box(
-                        modifier = Modifier
-                            .weight(cooldown.toFloat() / total)
-                            .fillMaxSize()
-                            .background(AmberCooldown)
-                    )
+                    Box(Modifier.weight(cooldown.toFloat() / total).fillMaxSize().background(sem.cooldown))
                 }
                 if (abnormal > 0) {
-                    Box(
-                        modifier = Modifier
-                            .weight(abnormal.toFloat() / total)
-                            .fillMaxSize()
-                            .background(CoralError)
-                    )
+                    Box(Modifier.weight(abnormal.toFloat() / total).fillMaxSize().background(sem.danger))
                 }
                 if (disabled > 0) {
-                    Box(
-                        modifier = Modifier
-                            .weight(disabled.toFloat() / total)
-                            .fillMaxSize()
-                            .background(disabledColor)
-                    )
+                    Box(Modifier.weight(disabled.toFloat() / total).fillMaxSize().background(disabledColor))
                 }
             }
         }
@@ -265,6 +220,7 @@ fun EndpointCopyRow(
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
+    val healthy = AppTheme.semantic.healthy
     var copied by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
@@ -274,49 +230,42 @@ fun EndpointCopyRow(
         }
     }
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.background,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(1.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(modifier = Modifier.width(4.dp))
+        IconButton(
+            onClick = {
+                clipboard.setText(AnnotatedString(value))
+                copied = true
+                onCopied("已复制：$label")
+            },
+            modifier = Modifier.testTag(testTag)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.width(4.dp))
-            IconButton(
-                onClick = {
-                    clipboard.setText(AnnotatedString(value))
-                    copied = true
-                    onCopied("已复制：$label")
-                },
-                modifier = Modifier.testTag(testTag)
-            ) {
-                Icon(
-                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                    contentDescription = stringResource(R.string.cd_copy),
-                    tint = if (copied) EmeraldHealthy else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            Icon(
+                imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                contentDescription = stringResource(R.string.cd_copy),
+                tint = if (copied) healthy else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -329,16 +278,11 @@ fun PasteImportDialog(
     var text by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "批量粘贴导入 Token",
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
+        title = { Text("粘贴导入 Token", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "支持 WorkBuddy JSON、JSON 数组、.env、CSV、label:token 或每行一个 access_token，导入时自动去重并提取 JWT 有效期。",
+                    text = "支持 JSON、JSON 数组、ENV、CSV、label:token 或逐行 Token，自动去重。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -347,13 +291,13 @@ fun PasteImportDialog(
                     onValueChange = { text = it },
                     placeholder = {
                         Text(
-                            text = "eyJhbGciOi...\n账号A:eyJhbGciOi...\n{\"accessToken\":\"...\"}",
+                            text = "eyJhbGciOi...\n账号A:eyJhbGciOi...",
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily)
                         )
                     },
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                    minLines = 6,
-                    maxLines = 10,
+                    minLines = 5,
+                    maxLines = 9,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("paste_token_input")
@@ -369,13 +313,11 @@ fun PasteImportDialog(
                 enabled = text.isNotBlank(),
                 modifier = Modifier.testTag("confirm_paste_import_button")
             ) {
-                Text("解析并导入")
+                Text("导入")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
-            }
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }
