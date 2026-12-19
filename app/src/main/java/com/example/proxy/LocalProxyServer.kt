@@ -37,6 +37,11 @@ class LocalProxyServer(
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
+    private val webAuthClient = WorkBuddyAuthClient()
+    private var webLoginJob: Job? = null
+    @Volatile
+    private var webLoginStatusMap: Map<String, Any?> = mapOf("status" to "idle")
+
     @Volatile
     var isRunning: Boolean = false
         private set
@@ -96,6 +101,9 @@ class LocalProxyServer(
         }
         acceptJob?.cancel()
         acceptJob = null
+        webLoginJob?.cancel()
+        webLoginJob = null
+        webLoginStatusMap = mapOf("status" to "idle")
         val oldScope = scope
         scope = null
         oldScope?.launch {
@@ -312,6 +320,76 @@ class LocalProxyServer(
                 val parsed = TokenParser.parse(content, source)
                 val summary = poolManager.importParsedTokens(parsed)
                 writeJson(output, 200, summaryToMap(summary), noStore = true)
+            }
+            method == "POST" && path == "/admin/api/browser-login/start" -> {
+                val payload = parseJsonMap(request.body)
+                val targetBase = payload["baseUrl"]?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                    ?: config.normalizedUpstream
+                val customLabel = payload["label"]?.toString()?.trim().orEmpty()
+                val urlErr = upstreamClient.validateUpstreamUrl(targetBase, config.port)
+                if (urlErr != null) {
+                    writeJson(output, 400, mapOf("error" to urlErr), noStore = true)
+                    return
+                }
+                webLoginJob?.cancel()
+                val startRes = webAuthClient.startLogin(
+                    baseUrl = targetBase,
+                    platform = "CLI",
+                    userAgent = config.customUserAgent
+                )
+                val session = startRes.getOrNull()
+                if (session == null) {
+                    val msg = startRes.exceptionOrNull()?.message ?: "创建登录会话失败"
+                    webLoginStatusMap = mapOf("status" to "failed", "message" to msg)
+                    writeJson(output, 502, mapOf("error" to msg), noStore = true)
+                    return
+                }
+                webLoginStatusMap = mapOf(
+                    "status" to "waiting",
+                    "authUrl" to session.authUrl,
+                    "message" to "请在弹出的浏览器窗口中完成 WorkBuddy 登录授权"
+                )
+                webLoginJob = scope?.launch {
+                    val deadline = System.currentTimeMillis() + 180_000L
+                    while (isActive && System.currentTimeMillis() < deadline) {
+                        kotlinx.coroutines.delay(2_000L)
+                        when (val poll = webAuthClient.pollToken(session, config.customUserAgent, customLabel)) {
+                            is BrowserLoginPollResult.Pending -> Unit
+                            is BrowserLoginPollResult.Failed -> {
+                                webLoginStatusMap = mapOf("status" to "failed", "message" to poll.message)
+                                return@launch
+                            }
+                            is BrowserLoginPollResult.Success -> {
+                                val parsed = com.example.data.TokenParseResult(
+                                    tokens = listOf(poll.token),
+                                    formatDetected = "browser_login"
+                                )
+                                poolManager.importParsedTokens(parsed)
+                                val masked = TokenParser.maskToken(poll.token.accessToken)
+                                webLoginStatusMap = mapOf(
+                                    "status" to "success",
+                                    "accountLabel" to poll.token.label,
+                                    "maskedToken" to masked,
+                                    "message" to "登录成功，已自动加入号池"
+                                )
+                                return@launch
+                            }
+                        }
+                    }
+                    if (webLoginStatusMap["status"] == "waiting") {
+                        webLoginStatusMap = mapOf("status" to "failed", "message" to "等待授权超时，请重新发起")
+                    }
+                }
+                writeJson(output, 200, webLoginStatusMap, noStore = true)
+            }
+            method == "GET" && path == "/admin/api/browser-login/status" -> {
+                writeJson(output, 200, webLoginStatusMap, noStore = true)
+            }
+            method == "POST" && path == "/admin/api/browser-login/cancel" -> {
+                webLoginJob?.cancel()
+                webLoginJob = null
+                webLoginStatusMap = mapOf("status" to "idle")
+                writeJson(output, 200, webLoginStatusMap, noStore = true)
             }
             method == "POST" && path == "/admin/api/tokens/probe" -> {
                 val results = poolManager.probeAllTokens(config, upstreamClient)

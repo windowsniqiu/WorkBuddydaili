@@ -28,6 +28,8 @@ object ProxyRuntime {
         private set
     lateinit var upstreamClient: UpstreamClient
         private set
+    lateinit var authClient: WorkBuddyAuthClient
+        private set
     lateinit var server: LocalProxyServer
         private set
 
@@ -55,6 +57,7 @@ object ProxyRuntime {
             repository = TokenRepository(db.proxyDao())
             poolManager = TokenPoolManager(repository)
             upstreamClient = UpstreamClient()
+            authClient = WorkBuddyAuthClient()
             server = LocalProxyServer(
                 poolManager = poolManager,
                 upstreamClient = upstreamClient,

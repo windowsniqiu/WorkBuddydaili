@@ -6,16 +6,21 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.LogLevel
 import com.example.data.ProxyConfig
 import com.example.data.ProxyConfigStore
 import com.example.data.ProxyLogEntity
 import com.example.data.TokenEntity
+import com.example.data.TokenParseResult
 import com.example.data.TokenParser
+import com.example.proxy.BrowserLoginPollResult
 import com.example.proxy.NetworkUtils
 import com.example.proxy.PoolStatsSnapshot
 import com.example.proxy.ProxyRuntime
 import com.example.service.ProxyForegroundService
+import com.example.ui.components.BrowserLoginUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +62,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiMessages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val uiMessages: SharedFlow<String> = _uiMessages.asSharedFlow()
+
+    private val _browserLoginState = MutableStateFlow<BrowserLoginUiState>(BrowserLoginUiState.Idle)
+    val browserLoginState: StateFlow<BrowserLoginUiState> = _browserLoginState.asStateFlow()
+
+    private var browserLoginJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -258,6 +268,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ProxyRuntime.poolManager.clearLogs()
             emitMessage("已清空运行日志")
         }
+    }
+
+    fun startBrowserLogin(
+        baseUrl: String,
+        customLabel: String,
+        onOpenBrowserUrl: (String) -> Unit
+    ) {
+        browserLoginJob?.cancel()
+        browserLoginJob = viewModelScope.launch {
+            _browserLoginState.value = BrowserLoginUiState.Starting
+            val sessionResult = ProxyRuntime.authClient.startLogin(
+                baseUrl = baseUrl,
+                platform = "CLI",
+                userAgent = config.value.customUserAgent
+            )
+            val session = sessionResult.getOrNull()
+            if (session == null) {
+                val errMsg = sessionResult.exceptionOrNull()?.message ?: "创建登录会话失败"
+                _browserLoginState.value = BrowserLoginUiState.Failed(errMsg)
+                return@launch
+            }
+
+            onOpenBrowserUrl(session.authUrl)
+            val totalWaitSeconds = 180
+            val deadlineMs = System.currentTimeMillis() + totalWaitSeconds * 1000L
+
+            while (isActive) {
+                val leftSec = ((deadlineMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0)
+                if (leftSec <= 0) {
+                    _browserLoginState.value = BrowserLoginUiState.Failed("等待登录超时（180 秒），请重试")
+                    return@launch
+                }
+                _browserLoginState.value = BrowserLoginUiState.Waiting(
+                    authUrl = session.authUrl,
+                    baseUrl = session.baseUrl,
+                    remainingSeconds = leftSec
+                )
+
+                when (val poll = ProxyRuntime.authClient.pollToken(
+                    session = session,
+                    userAgent = config.value.customUserAgent,
+                    customLabel = customLabel
+                )) {
+                    is BrowserLoginPollResult.Pending -> delay(2_000L)
+                    is BrowserLoginPollResult.Failed -> {
+                        _browserLoginState.value = BrowserLoginUiState.Failed(poll.message)
+                        return@launch
+                    }
+                    is BrowserLoginPollResult.Success -> {
+                        val parsed = TokenParseResult(
+                            tokens = listOf(poll.token),
+                            skippedLines = 0,
+                            duplicateInBatch = 0,
+                            formatDetected = "browser_login"
+                        )
+                        ProxyRuntime.poolManager.importParsedTokens(parsed)
+                        val masked = TokenParser.maskToken(poll.token.accessToken)
+                        ProxyRuntime.poolManager.emitLog(
+                            ProxyLogEntity(
+                                level = LogLevel.INFO,
+                                category = "TOKEN",
+                                tokenLabel = poll.token.label,
+                                message = "浏览器登录成功并已自动导入号池 ($masked)"
+                            )
+                        )
+                        _browserLoginState.value = BrowserLoginUiState.Success(
+                            accountLabel = poll.token.label,
+                            maskedToken = masked
+                        )
+                        emitMessage("浏览器登录成功：${poll.token.label}")
+                        return@launch
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelBrowserLogin() {
+        browserLoginJob?.cancel()
+        browserLoginJob = null
+        _browserLoginState.value = BrowserLoginUiState.Idle
+    }
+
+    override fun onCleared() {
+        browserLoginJob?.cancel()
+        super.onCleared()
     }
 
     fun emitMessage(msg: String) {

@@ -122,6 +122,33 @@ class TokenParserAndPoolTest {
         assertNull(client.validateUpstreamUrl("https://copilot.tencent.com", 8321))
     }
 
+    @Test
+    fun workBuddyAuthClient_parsesStatePendingAndSuccess() {
+        val auth = com.example.proxy.WorkBuddyAuthClient()
+        val stateJson = """{"code":0,"data":{"state":"st_abc123","authUrl":"https://copilot.tencent.com/login?state=st_abc123"}}"""
+        val session = auth.parseStateResponse(stateJson, "https://copilot.tencent.com")
+        assertNotNull(session)
+        assertEquals("st_abc123", session?.state)
+        assertEquals("https://copilot.tencent.com/login?state=st_abc123", session?.authUrl)
+
+        // Reject unsafe javascript: authUrl
+        val badJson = """{"state":"st_bad","authUrl":"javascript:alert(1)"}"""
+        assertNull(auth.parseStateResponse(badJson, "https://copilot.tencent.com"))
+
+        // Pending code 11217
+        val pendingJson = """{"code":11217,"message":"pending authorization"}"""
+        val pending = auth.parseTokenPollResponse(pendingJson, "https://copilot.tencent.com")
+        assertTrue(pending is com.example.proxy.BrowserLoginPollResult.Pending)
+
+        // Success token payload
+        val okJson = """{"code":0,"data":{"accessToken":"wb_browser_token_1234567890","refreshToken":"wb_ref_9876543210","account":{"uid":"u_77","nickname":"BrowserUser"}}}"""
+        val success = auth.parseTokenPollResponse(okJson, "https://copilot.tencent.com")
+        assertTrue(success is com.example.proxy.BrowserLoginPollResult.Success)
+        val tok = (success as com.example.proxy.BrowserLoginPollResult.Success).token
+        assertEquals("BrowserUser", tok.label)
+        assertEquals("u_77", tok.uid)
+    }
+
     private fun makeToken(
         id: Long,
         label: String,

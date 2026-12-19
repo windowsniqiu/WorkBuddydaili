@@ -253,9 +253,11 @@ object WebAdminHtml {
         <p>支持批量上传；同一 Token 或同一 UID 会自动原地更新并恢复可用状态</p>
       </div>
       <textarea id="pasteBox" placeholder="也可以在此粘贴 access_token（单行一个、label:token 或完整 JSON 内容）..."></textarea>
-      <div class="actions" style="margin-top:10px;justify-content:flex-end">
+      <div class="actions" style="margin-top:10px;justify-content:space-between">
+        <button class="btn" id="btnBrowserLogin">浏览器登录 WorkBuddy</button>
         <button class="btn btn-primary" id="btnPasteImport">解析并导入文本</button>
       </div>
+      <div id="browserLoginStatus" class="hidden" style="margin-top:10px;font-size:12px;color:var(--muted)"></div>
     </section>
 
     <section class="card" style="margin-bottom:0">
@@ -677,6 +679,46 @@ object WebAdminHtml {
       renderLogs();
       toast("日志已清空");
     } catch (err) { toast(err.message, true); }
+  });
+
+  // Browser Login for WorkBuddy
+  let loginPollTimer = null;
+  function stopLoginPoll() {
+    if (loginPollTimer) { clearInterval(loginPollTimer); loginPollTimer = null; }
+  }
+  $("btnBrowserLogin").addEventListener("click", async () => {
+    const statusEl = $("browserLoginStatus");
+    stopLoginPoll();
+    statusEl.classList.remove("hidden");
+    statusEl.textContent = "正在创建 WorkBuddy 浏览器登录会话...";
+    try {
+      const res = await api("/admin/api/browser-login/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({})
+      });
+      if (res.authUrl && (res.authUrl.startsWith("https://") || res.authUrl.startsWith("http://127.0.0.1") || res.authUrl.startsWith("http://localhost"))) {
+        window.open(res.authUrl, "_blank", "noopener,noreferrer");
+        statusEl.innerHTML = '已发起登录，若未自动弹出请 <a href="' + esc(res.authUrl) + '" target="_blank" rel="noopener noreferrer" style="color:var(--primary)">点击此处打开登录页</a>，完成后自动入库...';
+      }
+      loginPollTimer = setInterval(async () => {
+        try {
+          const st = await api("/admin/api/browser-login/status");
+          if (st.status === "success") {
+            stopLoginPoll();
+            statusEl.textContent = "登录成功：" + (st.accountLabel || "") + " (" + (st.maskedToken || "") + ")";
+            toast("浏览器登录成功，已自动加入号池");
+            await refreshAll();
+          } else if (st.status === "failed") {
+            stopLoginPoll();
+            statusEl.textContent = "登录失败：" + (st.message || "未知错误");
+          }
+        } catch (_) {}
+      }, 2000);
+    } catch (err) {
+      statusEl.textContent = "发起失败：" + err.message;
+      toast("发起浏览器登录失败：" + err.message, true);
+    }
   });
 
   $("tokSearch").addEventListener("input", renderTokens);

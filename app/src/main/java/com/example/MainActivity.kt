@@ -59,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ThemeMode
 import com.example.proxy.ProxyRuntime
 import com.example.ui.MainViewModel
+import com.example.ui.components.BrowserLoginDialog
 import com.example.ui.components.PasteImportDialog
 import com.example.ui.screens.ConsoleScreen
 import com.example.ui.screens.LogsScreen
@@ -125,9 +126,11 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
     val lanIp by viewModel.lanIp.collectAsStateWithLifecycle()
     val isProbing by viewModel.isProbing.collectAsStateWithLifecycle()
     val isImporting by viewModel.isImporting.collectAsStateWithLifecycle()
+    val browserLoginState by viewModel.browserLoginState.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(AppTab.CONSOLE) }
     var showPasteDialog by remember { mutableStateOf(false) }
+    var showBrowserLoginDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
@@ -179,6 +182,20 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
 
     val handleImportFile = {
         filePickerLauncher.launch(arrayOf("*/*"))
+    }
+
+    val openExternalUrl: (String) -> Unit = { url ->
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            context.startActivity(intent)
+        }.onFailure {
+            viewModel.emitMessage("无法打开浏览器，请复制链接手动打开")
+        }
+    }
+
+    val handleOpenBrowserLogin = {
+        viewModel.cancelBrowserLogin()
+        showBrowserLoginDialog = true
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -246,6 +263,7 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
                             onToggleServer = handleToggleServer,
                             onCycleTheme = { viewModel.cycleThemeMode() },
                             onImportFile = handleImportFile,
+                            onBrowserLogin = handleOpenBrowserLogin,
                             onOpenWebAdmin = handleOpenWebAdmin,
                             onCopied = { viewModel.emitMessage(it) }
                         )
@@ -256,6 +274,7 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
                             isImporting = isImporting,
                             onImportFile = handleImportFile,
                             onOpenPasteDialog = { showPasteDialog = true },
+                            onBrowserLogin = handleOpenBrowserLogin,
                             onProbeAll = { viewModel.probeAllTokens() },
                             onResetAll = { viewModel.resetAllRecoverable() },
                             onClearInvalid = { viewModel.deleteInvalidAndExpired() },
@@ -290,6 +309,27 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
         PasteImportDialog(
             onDismiss = { showPasteDialog = false },
             onConfirmImport = { raw -> viewModel.importPastedText(raw) }
+        )
+    }
+
+    if (showBrowserLoginDialog) {
+        BrowserLoginDialog(
+            uiState = browserLoginState,
+            defaultBaseUrl = config.upstreamBaseUrl,
+            onStartLogin = { baseUrl, label ->
+                viewModel.startBrowserLogin(
+                    baseUrl = baseUrl,
+                    customLabel = label,
+                    onOpenBrowserUrl = openExternalUrl
+                )
+            },
+            onOpenUrl = openExternalUrl,
+            onCopied = { viewModel.emitMessage(it) },
+            onCancel = { viewModel.cancelBrowserLogin() },
+            onDismiss = {
+                viewModel.cancelBrowserLogin()
+                showBrowserLoginDialog = false
+            }
         )
     }
 }

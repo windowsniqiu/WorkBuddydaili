@@ -77,6 +77,7 @@ fun TokensScreen(
     isImporting: Boolean,
     onImportFile: () -> Unit,
     onOpenPasteDialog: () -> Unit,
+    onBrowserLogin: () -> Unit,
     onProbeAll: () -> Unit,
     onResetAll: () -> Unit,
     onClearInvalid: () -> Unit,
@@ -145,23 +146,31 @@ fun TokensScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
+                            onClick = onBrowserLogin,
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .testTag("tokens_browser_login_button")
+                        ) {
+                            Text("浏览器登录", maxLines = 1)
+                        }
+                        OutlinedButton(
                             onClick = onImportFile,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("import_token_file_button")
                         ) {
-                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text("导入文件", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = onOpenPasteDialog,
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(0.8f)
                                 .testTag("open_paste_dialog_button")
                         ) {
-                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text("粘贴", maxLines = 1)
                         }
                     }

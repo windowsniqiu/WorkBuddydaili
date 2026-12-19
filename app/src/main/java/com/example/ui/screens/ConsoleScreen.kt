@@ -67,6 +67,7 @@ fun ConsoleScreen(
     onToggleServer: () -> Unit,
     onCycleTheme: () -> Unit,
     onImportFile: () -> Unit,
+    onBrowserLogin: () -> Unit,
     onOpenWebAdmin: () -> Unit,
     onCopied: (String) -> Unit
 ) {
@@ -261,12 +262,21 @@ fun ConsoleScreen(
                 }
             }
 
-            // Quick Actions Row (2 clean buttons)
+            // Quick Actions Row (clean minimal buttons)
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    OutlinedButton(
+                        onClick = onBrowserLogin,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("quick_browser_login_button")
+                    ) {
+                        Text("浏览器登录", maxLines = 1)
+                    }
                     OutlinedButton(
                         onClick = onImportFile,
                         modifier = Modifier
@@ -274,9 +284,9 @@ fun ConsoleScreen(
                             .height(48.dp)
                             .testTag("quick_import_button")
                     ) {
-                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("导入 Token", maxLines = 1)
+                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("导入", maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = onOpenWebAdmin,
@@ -286,9 +296,9 @@ fun ConsoleScreen(
                             .height(48.dp)
                             .testTag("quick_open_admin_button")
                     ) {
-                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("打开 Web 后台", maxLines = 1)
+                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("后台", maxLines = 1)
                     }
                 }
             }
