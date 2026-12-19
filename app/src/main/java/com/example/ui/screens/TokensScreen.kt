@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +19,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.OpenInBrowser
@@ -47,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,6 +59,8 @@ import com.example.R
 import com.example.data.TokenEntity
 import com.example.data.TokenStatus
 import com.example.proxy.PoolStatsSnapshot
+import com.example.proxy.TokenBalanceInfo
+import com.example.proxy.UpstreamClient
 import com.example.ui.components.AutoFitText
 import com.example.ui.components.CompactButtonPadding
 import com.example.ui.components.PoolDistributionBar
@@ -75,15 +82,19 @@ private enum class TokenFilter(val label: String, val status: TokenStatus?) {
 fun TokensScreen(
     tokens: List<TokenEntity>,
     stats: PoolStatsSnapshot,
+    balances: Map<Long, TokenBalanceInfo>,
     isProbing: Boolean,
     isImporting: Boolean,
+    isRefreshingBalance: Boolean,
     onImportFile: () -> Unit,
     onOpenPasteDialog: () -> Unit,
     onBrowserLogin: () -> Unit,
+    onRefreshAllBalances: () -> Unit,
     onProbeAll: () -> Unit,
     onResetAll: () -> Unit,
     onClearInvalid: () -> Unit,
     onToggleEnabled: (Long, Boolean) -> Unit,
+    onRefreshSingleBalance: (Long) -> Unit,
     onProbeSingle: (Long) -> Unit,
     onResetSingle: (Long) -> Unit,
     onDeleteSingle: (Long) -> Unit
@@ -129,7 +140,7 @@ fun TokensScreen(
                 }
             }
 
-            if (isImporting || isProbing) {
+            if (isImporting || isProbing || isRefreshingBalance) {
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
             }
 
@@ -186,11 +197,22 @@ fun TokensScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    val tightPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    val tightPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        OutlinedButton(
+                            onClick = onRefreshAllBalances,
+                            enabled = !isRefreshingBalance && tokens.isNotEmpty(),
+                            contentPadding = tightPadding,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("batch_balance_button")
+                        ) {
+                            AutoFitText(text = "查余额", maxFontSize = 12.sp, minFontSize = 9.5.sp)
+                        }
                         OutlinedButton(
                             onClick = onProbeAll,
                             enabled = !isProbing && tokens.isNotEmpty(),
@@ -200,7 +222,7 @@ fun TokensScreen(
                                 .height(48.dp)
                                 .testTag("batch_probe_button")
                         ) {
-                            AutoFitText(text = "检测全部", maxFontSize = 12.5.sp, minFontSize = 9.5.sp)
+                            AutoFitText(text = "检测", maxFontSize = 12.sp, minFontSize = 9.5.sp)
                         }
                         OutlinedButton(
                             onClick = onResetAll,
@@ -211,7 +233,7 @@ fun TokensScreen(
                                 .height(48.dp)
                                 .testTag("batch_reset_button")
                         ) {
-                            AutoFitText(text = "恢复异常", maxFontSize = 12.5.sp, minFontSize = 9.5.sp)
+                            AutoFitText(text = "恢复", maxFontSize = 12.sp, minFontSize = 9.5.sp)
                         }
                         OutlinedButton(
                             onClick = onClearInvalid,
@@ -222,7 +244,7 @@ fun TokensScreen(
                                 .height(48.dp)
                                 .testTag("batch_clear_invalid_button")
                         ) {
-                            AutoFitText(text = "清理失效", maxFontSize = 12.5.sp, minFontSize = 9.5.sp)
+                            AutoFitText(text = "清理", maxFontSize = 12.sp, minFontSize = 9.5.sp)
                         }
                     }
                 }
@@ -280,7 +302,9 @@ fun TokensScreen(
                 items(filteredTokens, key = { it.id }) { token ->
                     TokenRowCard(
                         token = token,
+                        balance = balances[token.id],
                         onToggleEnabled = { onToggleEnabled(token.id, it) },
+                        onRefreshBalance = { onRefreshSingleBalance(token.id) },
                         onProbe = { onProbeSingle(token.id) },
                         onReset = { onResetSingle(token.id) },
                         onDelete = { onDeleteSingle(token.id) }
@@ -294,12 +318,16 @@ fun TokensScreen(
 @Composable
 private fun TokenRowCard(
     token: TokenEntity,
+    balance: TokenBalanceInfo?,
     onToggleEnabled: (Boolean) -> Unit,
+    onRefreshBalance: () -> Unit,
     onProbe: () -> Unit,
     onReset: () -> Unit,
     onDelete: () -> Unit
 ) {
     val sem = AppTheme.semantic
+    var expandPackages by remember(token.id) { mutableStateOf(false) }
+
     TelemetryCard(modifier = Modifier.fillMaxWidth().animateContentSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -334,6 +362,122 @@ private fun TokenRowCard(
             )
         }
 
+        if (balance != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            val canExpand = balance.ok && balance.packages.size > 1
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .let { base ->
+                        if (canExpand) {
+                            base
+                                .clickable { expandPackages = !expandPackages }
+                                .testTag("expand_balance_${token.id}")
+                        } else {
+                            base
+                        }
+                    }
+                    .padding(vertical = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountBalanceWallet,
+                            contentDescription = "余额",
+                            tint = if (balance.ok) MaterialTheme.colorScheme.primary else sem.cooldown,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        AutoFitText(
+                            text = if (balance.ok) {
+                                "余额 ${balance.formattedSummary()}"
+                            } else {
+                                "余额：${balance.errorMessage ?: "查询失败"}"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = if (balance.ok) MonoFontFamily else MaterialTheme.typography.labelMedium.fontFamily,
+                                fontWeight = if (balance.ok) FontWeight.SemiBold else FontWeight.Normal
+                            ),
+                            color = if (balance.ok) MaterialTheme.colorScheme.onSurface else sem.cooldown,
+                            maxFontSize = 12.5.sp,
+                            minFontSize = 10.sp
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (balance.ok && balance.earliestExpireShort.isNotEmpty()) {
+                            Text(
+                                text = "至 ${balance.earliestExpireShort}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (canExpand) {
+                            Icon(
+                                imageVector = if (expandPackages) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = if (expandPackages) "收起资源包" else "展开资源包",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+                if (balance.ok && balance.totalCapacity > 0.0) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { balance.usedRatio },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp),
+                        color = if (balance.usedRatio < 0.15f) sem.cooldown else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                }
+                if (expandPackages && balance.packages.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    balance.packages.forEach { pkg ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = pkg.name.ifBlank { "资源包" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            Text(
+                                text = buildString {
+                                    append(UpstreamClient.formatCredits(pkg.remain))
+                                    if (pkg.total > 0.0) {
+                                        append(" / ")
+                                        append(UpstreamClient.formatCredits(pkg.total))
+                                    }
+                                    if (pkg.expireAt.isNotBlank()) {
+                                        append(" · ")
+                                        append(pkg.expireAt.take(10))
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (!token.lastError.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(6.dp))
             val errColor = when (token.status) {
@@ -362,9 +506,20 @@ private fun TokenRowCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(end = 6.dp)
+                modifier = Modifier.weight(1f).padding(end = 4.dp)
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onRefreshBalance,
+                    modifier = Modifier.testTag("balance_token_${token.id}")
+                ) {
+                    Icon(
+                        Icons.Rounded.AccountBalanceWallet,
+                        contentDescription = "查询余额",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 IconButton(
                     onClick = onProbe,
                     modifier = Modifier.testTag("probe_token_${token.id}")

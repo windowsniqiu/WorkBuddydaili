@@ -17,11 +17,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -30,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -50,6 +53,7 @@ import com.example.R
 import com.example.data.ProxyConfig
 import com.example.data.ThemeMode
 import com.example.proxy.PoolStatsSnapshot
+import com.example.proxy.UpstreamClient
 import com.example.ui.components.AutoFitText
 import com.example.ui.components.CompactButtonPadding
 import com.example.ui.components.EndpointCopyRow
@@ -67,11 +71,13 @@ fun ConsoleScreen(
     isRunning: Boolean,
     lastError: String?,
     lanIp: String?,
+    isRefreshingBalance: Boolean,
     onToggleServer: () -> Unit,
     onCycleTheme: () -> Unit,
     onImportFile: () -> Unit,
     onBrowserLogin: () -> Unit,
     onOpenWebAdmin: () -> Unit,
+    onRefreshAllBalances: () -> Unit,
     onCopied: (String) -> Unit
 ) {
     val sem = AppTheme.semantic
@@ -208,6 +214,89 @@ fun ConsoleScreen(
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // WorkBuddy balance summary row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountBalanceWallet,
+                                    contentDescription = "WorkBuddy 余额",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "WorkBuddy 总余额",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            AutoFitText(
+                                text = if (stats.balanceCheckedCount > 0) {
+                                    buildString {
+                                        append(UpstreamClient.formatCredits(stats.totalBalanceRemain))
+                                        if (stats.totalBalanceCapacity > 0.0) {
+                                            append(" / ")
+                                            append(UpstreamClient.formatCredits(stats.totalBalanceCapacity))
+                                        }
+                                        append(" (${stats.balanceCheckedCount} 账号)")
+                                    }
+                                } else {
+                                    "点击刷新查询"
+                                },
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = if (stats.balanceCheckedCount > 0) MonoFontFamily else MaterialTheme.typography.titleMedium.fontFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = if (stats.balanceCheckedCount > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxFontSize = 15.sp,
+                                minFontSize = 11.sp
+                            )
+                            if (stats.balanceCheckedCount > 0 && stats.totalBalanceCapacity > 0.0) {
+                                val ratio = (stats.totalBalanceRemain / stats.totalBalanceCapacity).toFloat().coerceIn(0f, 1f)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    progress = { ratio },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp),
+                                    color = if (ratio < 0.15f) sem.cooldown else MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                )
+                            } else if (isRefreshingBalance) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        IconButton(
+                            onClick = onRefreshAllBalances,
+                            enabled = !isRefreshingBalance && stats.totalTokens > 0,
+                            modifier = Modifier.testTag("refresh_all_balances_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "刷新全部余额",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }

@@ -44,6 +44,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isServerRunning: StateFlow<Boolean> = ProxyRuntime.isServerRunning
     val lastServerError: StateFlow<String?> = ProxyRuntime.lastServerError
     val stats: StateFlow<PoolStatsSnapshot> = ProxyRuntime.poolManager.stats
+    val balances: StateFlow<Map<Long, com.example.proxy.TokenBalanceInfo>> = ProxyRuntime.poolManager.balances
 
     val tokens: StateFlow<List<TokenEntity>> = ProxyRuntime.repository.tokensFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -56,6 +57,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isProbing = MutableStateFlow(false)
     val isProbing: StateFlow<Boolean> = _isProbing.asStateFlow()
+
+    private val _isRefreshingBalance = MutableStateFlow(false)
+    val isRefreshingBalance: StateFlow<Boolean> = _isRefreshingBalance.asStateFlow()
 
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
@@ -249,6 +253,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshSingleBalance(tokenId: Long) {
+        viewModelScope.launch {
+            _isRefreshingBalance.value = true
+            try {
+                val info = ProxyRuntime.poolManager.refreshTokenBalance(
+                    tokenId = tokenId,
+                    config = config.value,
+                    upstreamClient = ProxyRuntime.upstreamClient
+                )
+                val label = tokens.value.firstOrNull { it.id == tokenId }?.label ?: "账号"
+                if (info.ok) {
+                    emitMessage("[$label] 余额：${info.formattedSummary()}")
+                } else {
+                    emitMessage("[$label] 余额查询失败：${info.errorMessage ?: "未知错误"}")
+                }
+            } finally {
+                _isRefreshingBalance.value = false
+            }
+        }
+    }
+
+    fun refreshAllBalances() {
+        viewModelScope.launch {
+            _isRefreshingBalance.value = true
+            try {
+                val results = ProxyRuntime.poolManager.refreshAllBalances(
+                    config = config.value,
+                    upstreamClient = ProxyRuntime.upstreamClient
+                )
+                val ok = results.values.count { it.ok }
+                val totalRemain = results.values.filter { it.ok }.sumOf { it.totalRemain }
+                if (results.isEmpty()) {
+                    emitMessage("暂无已启用的 Token")
+                } else if (ok > 0) {
+                    emitMessage("余额刷新完成：${com.example.proxy.UpstreamClient.formatCredits(totalRemain)}（$ok/${results.size} 成功）")
+                } else {
+                    emitMessage("余额查询失败（0/${results.size}），请查看日志详情")
+                }
+            } finally {
+                _isRefreshingBalance.value = false
+            }
+        }
+    }
+
     fun resetAllRecoverable() {
         viewModelScope.launch {
             val count = ProxyRuntime.poolManager.resetAllRecoverable()
@@ -338,6 +386,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             maskedToken = masked
                         )
                         emitMessage("浏览器登录成功：${poll.token.label}")
+                        refreshAllBalances()
                         return@launch
                     }
                 }

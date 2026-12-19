@@ -243,6 +243,9 @@ class LocalProxyServer(
                         "uptimeSeconds" to s.uptimeSeconds,
                         "lastDispatchTokenLabel" to s.lastDispatchTokenLabel,
                         "recentBuckets" to s.recentBuckets,
+                        "totalBalanceRemain" to s.totalBalanceRemain,
+                        "totalBalanceCapacity" to s.totalBalanceCapacity,
+                        "balanceCheckedCount" to s.balanceCheckedCount,
                         "port" to config.port,
                         "upstreamBaseUrl" to config.normalizedUpstream
                     ),
@@ -250,7 +253,9 @@ class LocalProxyServer(
                 )
             }
             method == "GET" && path == "/admin/api/tokens" -> {
+                val balanceMap = poolManager.balances.value
                 val list = poolManager.getSnapshotTokens().map { t ->
+                    val b = balanceMap[t.id]
                     mapOf(
                         "id" to t.id,
                         "label" to t.label,
@@ -268,7 +273,13 @@ class LocalProxyServer(
                         "avgLatencyMs" to t.avgLatencyMs,
                         "lastStatusCode" to (t.lastStatusCode ?: 0),
                         "lastError" to (t.lastError ?: ""),
-                        "lastUsedAtMs" to (t.lastUsedAtMs ?: 0L)
+                        "lastUsedAtMs" to (t.lastUsedAtMs ?: 0L),
+                        "balanceOk" to (b?.ok == true),
+                        "balanceRemain" to (b?.totalRemain ?: -1.0),
+                        "balanceTotal" to (b?.totalCapacity ?: 0.0),
+                        "balanceExpire" to (b?.earliestExpireShort ?: ""),
+                        "balanceError" to (b?.errorMessage ?: ""),
+                        "balanceSummary" to (b?.formattedSummary() ?: "")
                     )
                 }
                 writeJson(output, 200, mapOf("tokens" to list), noStore = true)
@@ -391,6 +402,21 @@ class LocalProxyServer(
                 webLoginStatusMap = mapOf("status" to "idle")
                 writeJson(output, 200, webLoginStatusMap, noStore = true)
             }
+            method == "POST" && path == "/admin/api/tokens/balance" -> {
+                val results = poolManager.refreshAllBalances(config, upstreamClient)
+                val okCount = results.values.count { it.ok }
+                val totalRemain = results.values.filter { it.ok }.sumOf { it.totalRemain }
+                writeJson(
+                    output,
+                    200,
+                    mapOf(
+                        "okCount" to okCount,
+                        "failCount" to (results.size - okCount),
+                        "totalRemain" to totalRemain
+                    ),
+                    noStore = true
+                )
+            }
             method == "POST" && path == "/admin/api/tokens/probe" -> {
                 val results = poolManager.probeAllTokens(config, upstreamClient)
                 val okCount = results.count { it.ok }
@@ -431,6 +457,21 @@ class LocalProxyServer(
                     method == "POST" && action == "reset" -> {
                         poolManager.resetToken(tokenId)
                         writeJson(output, 200, mapOf("ok" to true), noStore = true)
+                    }
+                    method == "POST" && action == "balance" -> {
+                        val b = poolManager.refreshTokenBalance(tokenId, config, upstreamClient)
+                        writeJson(
+                            output,
+                            200,
+                            mapOf(
+                                "ok" to b.ok,
+                                "totalRemain" to b.totalRemain,
+                                "totalCapacity" to b.totalCapacity,
+                                "summary" to b.formattedSummary(),
+                                "error" to (b.errorMessage ?: "")
+                            ),
+                            noStore = true
+                        )
                     }
                     method == "POST" && action == "probe" -> {
                         val res = poolManager.probeToken(tokenId, config, upstreamClient)

@@ -37,7 +37,10 @@ data class PoolStatsSnapshot(
     val avgLatencyMs: Long = 0L,
     val uptimeSeconds: Long = 0L,
     val lastDispatchTokenLabel: String = "",
-    val recentBuckets: List<Int> = List(20) { 0 }
+    val recentBuckets: List<Int> = List(20) { 0 },
+    val totalBalanceRemain: Double = 0.0,
+    val totalBalanceCapacity: Double = 0.0,
+    val balanceCheckedCount: Int = 0
 ) {
     val successRatePercent: Double
         get() = if (totalRequests > 0L) (successRequests * 100.0) / totalRequests else 100.0
@@ -86,6 +89,9 @@ class TokenPoolManager(
 
     private val _liveLogs = MutableSharedFlow<ProxyLogEntity>(extraBufferCapacity = 256)
     val liveLogs: SharedFlow<ProxyLogEntity> = _liveLogs.asSharedFlow()
+
+    private val _balances = MutableStateFlow<Map<Long, TokenBalanceInfo>>(emptyMap())
+    val balances: StateFlow<Map<Long, TokenBalanceInfo>> = _balances.asStateFlow()
 
     suspend fun reloadFromRepository() {
         val repo = repository ?: return
@@ -215,6 +221,7 @@ class TokenPoolManager(
     suspend fun deleteToken(id: Long) {
         val label = mutex.withLock { cachedTokens.find { it.id == id }?.label.orEmpty() }
         repository?.deleteToken(id)
+        _balances.value = _balances.value - id
         reloadFromRepository()
         emitLog(
             ProxyLogEntity(
@@ -540,6 +547,46 @@ class TokenPoolManager(
         return results
     }
 
+    suspend fun refreshTokenBalance(
+        tokenId: Long,
+        config: ProxyConfig,
+        upstreamClient: UpstreamClient
+    ): TokenBalanceInfo {
+        val token = mutex.withLock { cachedTokens.find { it.id == tokenId } }
+            ?: return TokenBalanceInfo(ok = false, errorMessage = "Token 不存在")
+        val info = upstreamClient.fetchUserBalance(token, config)
+        _balances.value = _balances.value + (tokenId to info)
+        publishStats()
+        emitLog(
+            ProxyLogEntity(
+                level = if (info.ok) LogLevel.INFO else LogLevel.WARN,
+                category = "TOKEN",
+                method = "POST",
+                path = "/v2/billing/meter/get-user-resource",
+                statusCode = if (info.ok) 200 else 0,
+                tokenLabel = token.label,
+                message = if (info.ok) {
+                    "余额查询成功：${info.formattedSummary()}（${info.packages.size} 个资源包）"
+                } else {
+                    "余额查询失败：${info.errorMessage ?: "未知错误"}"
+                }
+            )
+        )
+        return info
+    }
+
+    suspend fun refreshAllBalances(
+        config: ProxyConfig,
+        upstreamClient: UpstreamClient
+    ): Map<Long, TokenBalanceInfo> {
+        val tokens = getSnapshotTokens().filter { it.enabled }
+        val results = LinkedHashMap<Long, TokenBalanceInfo>()
+        for (token in tokens) {
+            results[token.id] = refreshTokenBalance(token.id, config, upstreamClient)
+        }
+        return results
+    }
+
     suspend fun tryRefreshToken(
         tokenId: Long,
         config: ProxyConfig,
@@ -629,6 +676,12 @@ class TokenPoolManager(
             }
         }
 
+        val balanceMap = _balances.value
+        val activeIds = snapshotTokens.map { it.id }.toSet()
+        val validBalances = balanceMap.filterKeys { it in activeIds }.values.filter { it.ok }
+        val totalRemain = validBalances.sumOf { it.totalRemain }
+        val totalCap = validBalances.sumOf { it.totalCapacity }
+
         _stats.value = PoolStatsSnapshot(
             totalTokens = snapshotTokens.size,
             activeTokens = active,
@@ -643,7 +696,10 @@ class TokenPoolManager(
             avgLatencyMs = avgLat,
             uptimeSeconds = uptime,
             lastDispatchTokenLabel = lastDispatchLabel,
-            recentBuckets = buckets
+            recentBuckets = buckets,
+            totalBalanceRemain = totalRemain,
+            totalBalanceCapacity = totalCap,
+            balanceCheckedCount = validBalances.size
         )
     }
 

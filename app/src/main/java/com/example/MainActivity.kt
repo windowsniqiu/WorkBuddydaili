@@ -124,9 +124,11 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
     val lastError by viewModel.lastServerError.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
     val tokens by viewModel.tokens.collectAsStateWithLifecycle()
+    val balances by viewModel.balances.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
     val lanIp by viewModel.lanIp.collectAsStateWithLifecycle()
     val isProbing by viewModel.isProbing.collectAsStateWithLifecycle()
+    val isRefreshingBalance by viewModel.isRefreshingBalance.collectAsStateWithLifecycle()
     val isImporting by viewModel.isImporting.collectAsStateWithLifecycle()
     val browserLoginState by viewModel.browserLoginState.collectAsStateWithLifecycle()
 
@@ -276,25 +278,31 @@ private fun WorkBuddyProxyApp(viewModel: MainViewModel) {
                             isRunning = isRunning,
                             lastError = lastError,
                             lanIp = lanIp,
+                            isRefreshingBalance = isRefreshingBalance,
                             onToggleServer = handleToggleServer,
                             onCycleTheme = { viewModel.cycleThemeMode() },
                             onImportFile = handleImportFile,
                             onBrowserLogin = handleOpenBrowserLogin,
                             onOpenWebAdmin = handleOpenWebAdmin,
+                            onRefreshAllBalances = { viewModel.refreshAllBalances() },
                             onCopied = { viewModel.emitMessage(it) }
                         )
                         AppTab.TOKENS -> TokensScreen(
                             tokens = tokens,
                             stats = stats,
+                            balances = balances,
                             isProbing = isProbing,
                             isImporting = isImporting,
+                            isRefreshingBalance = isRefreshingBalance,
                             onImportFile = handleImportFile,
                             onOpenPasteDialog = { showPasteDialog = true },
                             onBrowserLogin = handleOpenBrowserLogin,
+                            onRefreshAllBalances = { viewModel.refreshAllBalances() },
                             onProbeAll = { viewModel.probeAllTokens() },
                             onResetAll = { viewModel.resetAllRecoverable() },
                             onClearInvalid = { viewModel.deleteInvalidAndExpired() },
                             onToggleEnabled = { id, en -> viewModel.toggleTokenEnabled(id, en) },
+                            onRefreshSingleBalance = { id -> viewModel.refreshSingleBalance(id) },
                             onProbeSingle = { id -> viewModel.probeSingleToken(id) },
                             onResetSingle = { id -> viewModel.resetToken(id) },
                             onDeleteSingle = { id -> viewModel.deleteToken(id) }

@@ -36,6 +36,44 @@ data class TokenRefreshResult(
     val message: String = ""
 )
 
+data class BalancePackageItem(
+    val name: String,
+    val remain: Double,
+    val total: Double,
+    val expireAt: String = ""
+)
+
+data class TokenBalanceInfo(
+    val ok: Boolean,
+    val totalRemain: Double = 0.0,
+    val totalCapacity: Double = 0.0,
+    val packages: List<BalancePackageItem> = emptyList(),
+    val errorMessage: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
+) {
+    val earliestExpireShort: String
+        get() = packages
+            .mapNotNull { it.expireAt.trim().takeIf { e -> e.isNotEmpty() } }
+            .minOrNull()
+            ?.take(10)
+            .orEmpty()
+
+    val usedRatio: Float
+        get() = if (totalCapacity > 0.0) {
+            ((totalRemain / totalCapacity).toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+    fun formattedSummary(): String = if (!ok) {
+        errorMessage ?: "查询失败"
+    } else if (totalCapacity > 0.0) {
+        "${UpstreamClient.formatCredits(totalRemain)} / ${UpstreamClient.formatCredits(totalCapacity)}"
+    } else {
+        UpstreamClient.formatCredits(totalRemain)
+    }
+}
+
 class UpstreamClient {
 
     private val moshi = Moshi.Builder().build()
@@ -489,6 +527,198 @@ class UpstreamClient {
             )
         }
 
+    /**
+     * Queries WorkBuddy / CodeBuddy account credit balance via `POST /v2/billing/meter/get-user-resource`.
+     * Uses `www.codebuddy.cn` for domestic `copilot.tencent.com` accounts (matching workbuddy2api-panel)
+     * and falls back to the token's primary base URL if needed.
+     */
+    suspend fun fetchUserBalance(token: TokenEntity, config: ProxyConfig): TokenBalanceInfo =
+        withContext(Dispatchers.IO) {
+            val baseUrl = resolveBaseUrlForToken(token, config)
+            val validationError = validateUpstreamUrl(baseUrl, config.port)
+            if (validationError != null) {
+                return@withContext TokenBalanceInfo(ok = false, errorMessage = validationError)
+            }
+            val billingBase = resolveBillingBaseUrl(baseUrl)
+            val targets = listOf(billingBase, baseUrl).distinct()
+            val payload = """{"PageNumber":1,"PageSize":50}"""
+                .toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+            val http = getClient(15)
+            var lastError = "未获取到余额信息"
+
+            for (targetBase in targets) {
+                try {
+                    val reqBuilder = Request.Builder()
+                        .url("$targetBase/v2/billing/meter/get-user-resource")
+                        .post(payload)
+                        .header("Accept", "application/json")
+                    applyWorkBuddyHeaders(
+                        builder = reqBuilder,
+                        token = token,
+                        config = config,
+                        targetBaseUrl = targetBase,
+                        includeAgentPurpose = false
+                    )
+                    http.newCall(reqBuilder.build()).execute().use { resp ->
+                        val bodyText = resp.body?.string().orEmpty()
+                        if (resp.code == 401 || resp.code == 403) {
+                            return@withContext TokenBalanceInfo(
+                                ok = false,
+                                errorMessage = "鉴权失败 (HTTP ${resp.code})"
+                            )
+                        }
+                        if (resp.code in 200..299) {
+                            val authErr = detectJsonAuthError(bodyText)
+                            if (authErr != null) {
+                                return@withContext TokenBalanceInfo(
+                                    ok = false,
+                                    errorMessage = "鉴权失败：$authErr"
+                                )
+                            }
+                            val parsed = parseBalanceResponse(bodyText)
+                            if (parsed != null) {
+                                return@withContext parsed
+                            }
+                            lastError = "响应格式未识别"
+                        } else {
+                            lastError = "HTTP ${resp.code}"
+                        }
+                    }
+                } catch (e: Exception) {
+                    lastError = "连接失败：${e.javaClass.simpleName}"
+                }
+            }
+            TokenBalanceInfo(ok = false, errorMessage = lastError)
+        }
+
+    fun parseBalanceResponse(jsonText: String): TokenBalanceInfo? {
+        val trimmed = jsonText.trim()
+        if (!trimmed.startsWith("{")) return null
+        return try {
+            val root = anyAdapter.fromJson(trimmed) as? Map<*, *> ?: return null
+            val accountsList = findAccountsList(root)
+            if (accountsList != null) {
+                val items = mutableListOf<BalancePackageItem>()
+                var sumRemain = 0.0
+                var sumTotal = 0.0
+                for (entry in accountsList) {
+                    val m = entry as? Map<*, *> ?: continue
+                    val statusRaw = m["Status"] ?: m["status"]
+                    if (isInactivePackageStatus(statusRaw)) continue
+
+                    val name = (
+                        m["PackageName"] ?: m["packageName"]
+                            ?: m["PackageCode"] ?: m["packageCode"]
+                            ?: m["name"] ?: "积分包"
+                        ).toString().trim().ifBlank { "积分包" }
+
+                    val cycleTotal = toDoubleOrNull(m["CycleCapacitySize"] ?: m["cycleCapacitySize"]) ?: 0.0
+                    val cycleRemain = toDoubleOrNull(m["CycleCapacityRemain"] ?: m["cycleCapacityRemain"])
+                    val capTotal = toDoubleOrNull(
+                        m["CapacitySize"] ?: m["capacitySize"] ?: m["total"] ?: m["quota"]
+                    ) ?: 0.0
+                    val capRemain = toDoubleOrNull(
+                        m["CapacityRemain"] ?: m["capacityRemain"] ?: m["remain"] ?: m["remaining"] ?: m["balance"]
+                    )
+
+                    val (remain, total) = if (cycleTotal > 0.0 || cycleRemain != null) {
+                        (cycleRemain ?: 0.0) to cycleTotal
+                    } else {
+                        (capRemain ?: 0.0) to capTotal
+                    }
+
+                    val expireAt = (
+                        m["CycleEndTime"] ?: m["cycleEndTime"]
+                            ?: m["ExpireTime"] ?: m["expireTime"]
+                            ?: m["DeadLine"] ?: m["deadline"] ?: ""
+                        ).toString().trim()
+
+                    items.add(
+                        BalancePackageItem(
+                            name = name,
+                            remain = remain.coerceAtLeast(0.0),
+                            total = total.coerceAtLeast(0.0),
+                            expireAt = expireAt
+                        )
+                    )
+                    sumRemain += remain.coerceAtLeast(0.0)
+                    sumTotal += total.coerceAtLeast(0.0)
+                }
+                return TokenBalanceInfo(
+                    ok = true,
+                    totalRemain = sumRemain,
+                    totalCapacity = sumTotal,
+                    packages = items,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+
+            // Fallback flat balance structure if returned directly
+            val dataMap = (root["data"] as? Map<*, *>) ?: root
+            val flatRemain = toDoubleOrNull(
+                dataMap["creditBalance"] ?: dataMap["CreditBalance"]
+                    ?: dataMap["balance"] ?: dataMap["remain"] ?: dataMap["remaining"]
+            )
+            val flatTotal = toDoubleOrNull(
+                dataMap["total"] ?: dataMap["quota"] ?: dataMap["capacity"]
+            ) ?: 0.0
+            if (flatRemain != null) {
+                return TokenBalanceInfo(
+                    ok = true,
+                    totalRemain = flatRemain.coerceAtLeast(0.0),
+                    totalCapacity = flatTotal.coerceAtLeast(0.0),
+                    packages = listOf(
+                        BalancePackageItem(
+                            name = "账户余额",
+                            remain = flatRemain.coerceAtLeast(0.0),
+                            total = flatTotal.coerceAtLeast(0.0)
+                        )
+                    ),
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun findAccountsList(root: Map<*, *>): List<*>? {
+        val data = root["data"] as? Map<*, *>
+        val dataResp = data?.get("Response") as? Map<*, *>
+        val dataRespData = dataResp?.get("Data") as? Map<*, *>
+        (dataRespData?.get("Accounts") as? List<*>)?.let { return it }
+
+        val topResp = root["Response"] as? Map<*, *>
+        val topRespData = topResp?.get("Data") as? Map<*, *>
+        (topRespData?.get("Accounts") as? List<*>)?.let { return it }
+
+        for (container in listOfNotNull(data, root)) {
+            for (key in listOf("Accounts", "accounts", "resourceAccounts", "packages", "PackageList")) {
+                (container[key] as? List<*>)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun isInactivePackageStatus(statusRaw: Any?): Boolean {
+        if (statusRaw == null) return false
+        return when (statusRaw) {
+            is Number -> statusRaw.toInt() in setOf(2, 3, 4) // expired/exhausted/refunded
+            is String -> {
+                val s = statusRaw.lowercase()
+                s.contains("expire") || s.contains("refund") || s.contains("deleted") || s.contains("disabled")
+            }
+            else -> false
+        }
+    }
+
+    private fun toDoubleOrNull(value: Any?): Double? = when (value) {
+        is Number -> value.toDouble()
+        is String -> value.trim().toDoubleOrNull()
+        else -> null
+    }
+
     fun extractModelIdsFromJson(jsonText: String): List<String> {
         val trimmed = jsonText.trim()
         if (trimmed.isEmpty()) return emptyList()
@@ -582,6 +812,15 @@ class UpstreamClient {
 
     companion object {
         private val MODEL_LIST_KEYS = listOf("models", "availableModels", "modelConfigs", "modelList", "list")
+
+        fun formatCredits(value: Double): String {
+            val safe = value.coerceAtLeast(0.0)
+            return if (kotlin.math.abs(safe - kotlin.math.round(safe)) < 0.005) {
+                String.format(java.util.Locale.US, "%,.0f", safe)
+            } else {
+                String.format(java.util.Locale.US, "%,.2f", safe).trimEnd('0').trimEnd('.')
+            }
+        }
 
         val DEFAULT_WORKBUDDY_MODELS: List<String> = listOf(
             "auto",

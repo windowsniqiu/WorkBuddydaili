@@ -238,6 +238,7 @@ object WebAdminHtml {
     <div class="kpi"><div class="kpi-label">总转发请求</div><div class="kpi-value c-teal" id="kTotalReq">0</div><div class="kpi-sub" id="kRetried">重试 0 次</div></div>
     <div class="kpi"><div class="kpi-label">请求成功率</div><div class="kpi-value c-green" id="kSuccessRate">100%</div><div class="kpi-sub" id="kOkFail">成功 0 / 失败 0</div></div>
     <div class="kpi"><div class="kpi-label">活跃 Token</div><div class="kpi-value c-blue" id="kActiveTok">0</div><div class="kpi-sub" id="kTotalTok">共 0 个</div></div>
+    <div class="kpi"><div class="kpi-label">WorkBuddy 总余额</div><div class="kpi-value c-teal" id="kTotalBalance">-</div><div class="kpi-sub" id="kBalanceSub">点击刷新余额查询</div></div>
     <div class="kpi"><div class="kpi-label">冷却 / 异常</div><div class="kpi-value c-amber" id="kAbnormalTok">0 / 0</div><div class="kpi-sub" id="kDisabledTok">已停用 0</div></div>
     <div class="kpi"><div class="kpi-label">平均延迟</div><div class="kpi-value" id="kLatency">0ms</div><div class="kpi-sub" id="kLastTok">最近分发: -</div></div>
   </section>
@@ -280,6 +281,7 @@ object WebAdminHtml {
     <div class="card-header">
       <h3 class="card-title">Token 池监控与轮询状态</h3>
       <div class="actions">
+        <button class="btn btn-sm" id="btnBalanceAll">刷新余额</button>
         <button class="btn btn-sm" id="btnProbeAll">批量健康检测</button>
         <button class="btn btn-sm" id="btnResetAll">一键恢复异常</button>
         <button class="btn btn-sm btn-danger" id="btnClearInvalid">清理失效/过期</button>
@@ -301,6 +303,7 @@ object WebAdminHtml {
             <th>标签 / UID</th>
             <th>脱敏凭据</th>
             <th>状态</th>
+            <th>余额</th>
             <th>请求 (成/败)</th>
             <th>平均延迟</th>
             <th>最近错误</th>
@@ -439,6 +442,15 @@ object WebAdminHtml {
     $("kOkFail").textContent = "成功 " + (data.successRequests ?? 0) + " / 失败 " + (data.failedRequests ?? 0);
     $("kActiveTok").textContent = data.activeTokens ?? 0;
     $("kTotalTok").textContent = "共 " + (data.totalTokens ?? 0) + " 个";
+    const balCount = Number(data.balanceCheckedCount ?? 0);
+    if (balCount > 0) {
+      $("kTotalBalance").textContent = fmtCredits(data.totalBalanceRemain ?? 0);
+      const cap = Number(data.totalBalanceCapacity ?? 0);
+      $("kBalanceSub").textContent = (cap > 0 ? "总额度 " + fmtCredits(cap) + " · " : "") + "已查 " + balCount + " 个";
+    } else {
+      $("kTotalBalance").textContent = "-";
+      $("kBalanceSub").textContent = "点击刷新余额查询";
+    }
     $("kAbnormalTok").textContent = (data.cooldownTokens ?? 0) + " / " + ((data.expiredTokens ?? 0) + (data.invalidTokens ?? 0));
     $("kDisabledTok").textContent = "已停用 " + (data.disabledTokens ?? 0);
     $("kLatency").textContent = (data.avgLatencyMs ?? 0) + "ms";
@@ -447,6 +459,13 @@ object WebAdminHtml {
     $("epV1").textContent = location.origin + "/v1/chat/completions";
     $("epUpstream").textContent = data.upstreamBaseUrl || "-";
     renderSparkline(data.recentBuckets);
+  }
+
+  function fmtCredits(v) {
+    const n = Number(v || 0);
+    if (!Number.isFinite(n)) return "0";
+    if (Math.abs(n - Math.round(n)) < 0.005) return String(Math.round(n));
+    return n.toFixed(2).replace(/\.?0+$/, "");
   }
 
   function statusLabel(st) {
@@ -464,20 +483,29 @@ object WebAdminHtml {
     });
     const tbody = $("tokTbody");
     if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--dim);padding:24px">暂无匹配的 Token，请先上传或导入 access_token 文件</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--dim);padding:24px">暂无匹配的 Token，请先上传或导入 access_token 文件</td></tr>';
       return;
     }
     tbody.innerHTML = rows.map((t) => {
       const uidLine = t.uid ? '<div style="color:var(--dim);font-size:11px;font-family:var(--mono)">UID: ' + esc(t.uid) + '</div>' : '';
+      let balHtml = '<span style="color:var(--dim)">-</span>';
+      if (t.balanceOk === true) {
+        const expLine = t.balanceExpire ? '<div style="color:var(--dim);font-size:11px;font-family:var(--mono)">至 ' + esc(t.balanceExpire) + '</div>' : '';
+        balHtml = '<div style="color:var(--primary);font-weight:600;font-family:var(--mono)">' + esc(t.balanceSummary || fmtCredits(t.balanceRemain)) + '</div>' + expLine;
+      } else if (t.balanceError) {
+        balHtml = '<span style="color:var(--amber);font-size:11px">' + esc(t.balanceError) + '</span>';
+      }
       return '<tr>' +
         '<td><div style="font-weight:600">' + esc(t.label) + '</div>' + uidLine + '</td>' +
         '<td class="mono">' + esc(t.maskedToken) + '</td>' +
         '<td><span class="badge b-' + esc(t.status) + '">' + esc(statusLabel(t.status)) + '</span></td>' +
+        '<td>' + balHtml + '</td>' +
         '<td class="mono">' + t.totalRequests + ' (' + t.successCount + '/' + t.failureCount + ')</td>' +
         '<td class="mono">' + t.avgLatencyMs + 'ms</td>' +
         '<td class="err-text">' + esc(t.lastError || "-") + '</td>' +
         '<td><div class="actions">' +
           '<button class="btn btn-sm" data-act="toggle" data-id="' + t.id + '" data-en="' + (!t.enabled) + '">' + (t.enabled ? "停用" : "启用") + '</button>' +
+          '<button class="btn btn-sm" data-act="balance" data-id="' + t.id + '">查余额</button>' +
           '<button class="btn btn-sm" data-act="probe" data-id="' + t.id + '">检测</button>' +
           '<button class="btn btn-sm" data-act="reset" data-id="' + t.id + '">恢复</button>' +
           '<button class="btn btn-sm btn-danger" data-act="del" data-id="' + t.id + '">删除</button>' +
@@ -633,6 +661,9 @@ object WebAdminHtml {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ enabled: btn.dataset.en === "true" })
         });
+      } else if (act === "balance") {
+        const res = await api("/admin/api/tokens/" + id + "/balance", { method: "POST" });
+        toast(res.ok ? ("余额：" + (res.balanceSummary || fmtCredits(res.balanceRemain))) : (res.error || "查询失败"), !res.ok);
       } else if (act === "probe") {
         const res = await api("/admin/api/tokens/" + id + "/probe", { method: "POST" });
         toast(res.message, !res.ok);
@@ -650,6 +681,14 @@ object WebAdminHtml {
     }
   });
 
+  $("btnBalanceAll").addEventListener("click", async () => {
+    toast("正在查询所有账号余额...");
+    try {
+      const res = await api("/admin/api/tokens/balance", { method: "POST" });
+      toast("余额查询完成：" + (res.okCount ?? 0) + " 成功 / " + (res.failCount ?? 0) + " 失败");
+      await refreshAll();
+    } catch (err) { toast(err.message, true); }
+  });
   $("btnProbeAll").addEventListener("click", async () => {
     toast("正在批量检测活跃 Token...");
     try {

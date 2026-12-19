@@ -173,6 +173,62 @@ class TokenParserAndPoolTest {
         assertTrue(client.isInternationalRealm("https://www.codebuddy.ai"))
     }
 
+    @Test
+    fun upstreamClient_parsesBalanceResponseAndFormatsCredits() {
+        val client = UpstreamClient()
+        val tencentCloudJson = """
+            {
+              "code": 0,
+              "data": {
+                "Response": {
+                  "Data": {
+                    "Accounts": [
+                      {
+                        "PackageName": "体验包",
+                        "CycleCapacityRemain": 120.5,
+                        "CycleCapacitySize": 500,
+                        "CycleEndTime": "2027-01-15 23:59:59",
+                        "Status": 1
+                      },
+                      {
+                        "PackageName": "加油包",
+                        "CapacityRemain": 80,
+                        "CapacitySize": 100,
+                        "ExpireTime": "2026-12-31 00:00:00",
+                        "Status": 1
+                      },
+                      {
+                        "PackageName": "已过期包",
+                        "CapacityRemain": 999,
+                        "CapacitySize": 1000,
+                        "Status": 2
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val info = client.parseBalanceResponse(tencentCloudJson)
+        assertNotNull(info)
+        requireNotNull(info)
+        assertTrue(info.ok)
+        assertEquals(2, info.packages.size)
+        assertEquals(200.5, info.totalRemain, 0.001)
+        assertEquals(600.0, info.totalCapacity, 0.001)
+        assertEquals("2026-12-31", info.earliestExpireShort)
+
+        val flatJson = """{"code":0,"data":{"creditBalance":42.25}}"""
+        val flatInfo = client.parseBalanceResponse(flatJson)
+        assertNotNull(flatInfo)
+        requireNotNull(flatInfo)
+        assertTrue(flatInfo.ok)
+        assertEquals(42.25, flatInfo.totalRemain, 0.001)
+        assertEquals("42.25", UpstreamClient.formatCredits(flatInfo.totalRemain))
+        assertEquals("500", UpstreamClient.formatCredits(500.0))
+        assertEquals("120.5", UpstreamClient.formatCredits(120.50))
+    }
+
     private fun makeToken(
         id: Long,
         label: String,
