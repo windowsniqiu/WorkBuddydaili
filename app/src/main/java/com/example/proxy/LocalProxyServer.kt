@@ -602,7 +602,55 @@ class LocalProxyServer(
 
                     // Non-2xx upstream response
                     val errorBytes = upstreamResp.body?.bytes() ?: ByteArray(0)
-                    val errorSnippet = errorBytes.toString(Charsets.UTF_8).take(400)
+                    val errorSnippet = errorBytes.toString(Charsets.UTF_8)
+                        .replace('\n', ' ')
+                        .replace('\r', ' ')
+                        .trim()
+                        .take(300)
+
+                    // Attempt transparent token refresh once on 401/403 if refreshToken is present
+                    if ((code == 401 || code == 403) && !token.refreshToken.isNullOrBlank()) {
+                        val refreshed = poolManager.tryRefreshToken(token.id, config, upstreamClient)
+                        if (refreshed != null) {
+                            upstreamClient.forwardRequest(
+                                method = request.method,
+                                targetPathWithQuery = targetPathWithQuery,
+                                incomingHeaders = request.headers,
+                                bodyBytes = request.body,
+                                token = refreshed,
+                                config = config
+                            ).use { retryResp ->
+                                val retryCode = retryResp.code
+                                val retryCt = retryResp.header("Content-Type") ?: "application/json; charset=utf-8"
+                                if (retryCode in 200..299) {
+                                    poolManager.recordTokenSuccess(refreshed.id, retryCode, System.currentTimeMillis() - attemptStart)
+                                    poolManager.recordRequestCompleted(success = true, latencyMs = System.currentTimeMillis() - startMs)
+                                    val isSse = retryCt.contains("text/event-stream", ignoreCase = true)
+                                    if (isSse) {
+                                        streamUpstreamSse(output, retryCode, retryResp.message.ifBlank { "OK" }, retryCt, retryResp.body?.byteStream())
+                                    } else {
+                                        writeResponse(output, retryCode, retryResp.message.ifBlank { "OK" }, retryCt, retryResp.body?.bytes() ?: ByteArray(0), corsForProxy = true)
+                                    }
+                                    poolManager.emitLog(
+                                        ProxyLogEntity(
+                                            level = LogLevel.INFO,
+                                            category = "PROXY",
+                                            method = request.method,
+                                            path = request.path,
+                                            statusCode = retryCode,
+                                            latencyMs = System.currentTimeMillis() - startMs,
+                                            tokenLabel = refreshed.label,
+                                            attemptCount = attempt,
+                                            clientIp = clientIp,
+                                            message = "刷新 Token 后重试转发成功"
+                                        )
+                                    )
+                                    return
+                                }
+                            }
+                        }
+                    }
+
                     val failoverAllowed = poolManager.recordTokenFailure(
                         tokenId = token.id,
                         statusCode = code,
@@ -630,7 +678,11 @@ class LocalProxyServer(
                                 tokenLabel = token.label,
                                 attemptCount = attempt,
                                 clientIp = clientIp,
-                                message = "上游返回 HTTP $code"
+                                message = if (errorSnippet.isNotBlank()) {
+                                    "上游返回 HTTP $code · ${errorSnippet.take(140)}"
+                                } else {
+                                    "上游返回 HTTP $code"
+                                }
                             )
                         )
                         return

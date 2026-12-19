@@ -162,6 +162,17 @@ class TokenParserAndPoolTest {
         assertTrue(UpstreamClient.DEFAULT_WORKBUDDY_MODELS.contains("deepseek-v3"))
     }
 
+    @Test
+    fun upstreamClient_normalizesDomainAndRealmSplit() {
+        val client = UpstreamClient()
+        assertEquals("copilot.tencent.com", client.extractDomainHost("https://copilot.tencent.com/v2/chat"))
+        assertEquals("www.workbuddy.ai", client.extractDomainHost("https://www.workbuddy.ai"))
+        assertEquals("https://www.codebuddy.cn", client.resolveBillingBaseUrl("https://copilot.tencent.com"))
+        assertEquals("https://www.workbuddy.ai", client.resolveBillingBaseUrl("https://www.workbuddy.ai"))
+        assertFalse(client.isInternationalRealm("https://copilot.tencent.com"))
+        assertTrue(client.isInternationalRealm("https://www.codebuddy.ai"))
+    }
+
     private fun makeToken(
         id: Long,
         label: String,

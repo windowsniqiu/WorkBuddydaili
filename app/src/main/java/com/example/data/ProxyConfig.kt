@@ -14,7 +14,7 @@ data class ProxyConfig(
     val port: Int = 8321,
     val upstreamBaseUrl: String = "https://copilot.tencent.com",
     val rewriteV1ToV2: Boolean = true,
-    val healthProbePath: String = "/v2/models",
+    val healthProbePath: String = "/v3/config",
     val proxyApiKey: String = "",
     val requireProxyApiKey: Boolean = false,
     val adminPassword: String = "",
@@ -23,7 +23,7 @@ data class ProxyConfig(
     val rateLimitCooldownSeconds: Int = 60,
     val maxRetryAttempts: Int = 3,
     val requestTimeoutSeconds: Int = 120,
-    val customUserAgent: String = "WorkBuddy/1.0 ProxyGateway",
+    val customUserAgent: String = DEFAULT_USER_AGENT,
     val defaultDomain: String = "",
     val themeMode: ThemeMode = ThemeMode.SYSTEM
 ) {
@@ -31,6 +31,11 @@ data class ProxyConfig(
         get() = upstreamBaseUrl.trim().trimEnd('/')
 
     companion object {
+        const val CLIENT_VERSION = "5.8.4"
+        const val DEFAULT_USER_AGENT = "WorkBuddy/$CLIENT_VERSION workbuddy-ai/$CLIENT_VERSION CLI/$CLIENT_VERSION"
+        const val DEFAULT_INTL_USER_AGENT = "WorkBuddy/$CLIENT_VERSION workbuddy-ai/$CLIENT_VERSION"
+        const val LEGACY_USER_AGENT = "WorkBuddy/1.0 ProxyGateway"
+
         val UPSTREAM_PRESETS = listOf(
             "WorkBuddy 国内" to "https://copilot.tencent.com",
             "WorkBuddy 国际" to "https://www.workbuddy.ai",
@@ -55,13 +60,23 @@ class ProxyConfigStore(context: Context) {
         val themeMode = runCatching { ThemeMode.valueOf(modeName ?: ThemeMode.SYSTEM.name) }
             .getOrDefault(ThemeMode.SYSTEM)
 
+        val rawProbe = prefs.getString(KEY_PROBE_PATH, "/v3/config") ?: "/v3/config"
+        val effectiveProbe = if (rawProbe == "/v2/models") "/v3/config" else rawProbe
+        val rawUa = prefs.getString(KEY_USER_AGENT, ProxyConfig.DEFAULT_USER_AGENT)
+            ?: ProxyConfig.DEFAULT_USER_AGENT
+        val effectiveUa = if (rawUa == ProxyConfig.LEGACY_USER_AGENT || rawUa.isBlank()) {
+            ProxyConfig.DEFAULT_USER_AGENT
+        } else {
+            rawUa
+        }
+
         return ProxyConfig(
             bindHost = prefs.getString(KEY_BIND_HOST, "127.0.0.1") ?: "127.0.0.1",
             port = prefs.getInt(KEY_PORT, 8321).coerceIn(1024, 65535),
             upstreamBaseUrl = prefs.getString(KEY_UPSTREAM, "https://copilot.tencent.com")
                 ?: "https://copilot.tencent.com",
             rewriteV1ToV2 = prefs.getBoolean(KEY_REWRITE_V1_V2, true),
-            healthProbePath = prefs.getString(KEY_PROBE_PATH, "/v2/models") ?: "/v2/models",
+            healthProbePath = effectiveProbe,
             proxyApiKey = prefs.getString(KEY_PROXY_API_KEY, "").orEmpty(),
             requireProxyApiKey = prefs.getBoolean(KEY_REQUIRE_PROXY_KEY, false),
             adminPassword = adminPass,
@@ -70,8 +85,7 @@ class ProxyConfigStore(context: Context) {
             rateLimitCooldownSeconds = prefs.getInt(KEY_COOLDOWN_SEC, 60).coerceIn(10, 3600),
             maxRetryAttempts = prefs.getInt(KEY_MAX_RETRIES, 3).coerceIn(1, 8),
             requestTimeoutSeconds = prefs.getInt(KEY_TIMEOUT_SEC, 120).coerceIn(15, 300),
-            customUserAgent = prefs.getString(KEY_USER_AGENT, "WorkBuddy/1.0 ProxyGateway")
-                ?: "WorkBuddy/1.0 ProxyGateway",
+            customUserAgent = effectiveUa,
             defaultDomain = prefs.getString(KEY_DEFAULT_DOMAIN, "").orEmpty(),
             themeMode = themeMode
         )
@@ -84,7 +98,7 @@ class ProxyConfigStore(context: Context) {
             .putInt(KEY_PORT, config.port.coerceIn(1024, 65535))
             .putString(KEY_UPSTREAM, config.upstreamBaseUrl.trim().trimEnd('/'))
             .putBoolean(KEY_REWRITE_V1_V2, config.rewriteV1ToV2)
-            .putString(KEY_PROBE_PATH, config.healthProbePath.trim().ifBlank { "/v2/models" })
+            .putString(KEY_PROBE_PATH, config.healthProbePath.trim().ifBlank { "/v3/config" })
             .putString(KEY_PROXY_API_KEY, config.proxyApiKey.trim())
             .putBoolean(KEY_REQUIRE_PROXY_KEY, config.requireProxyApiKey)
             .putString(KEY_ADMIN_PASSWORD, safeAdminPass)

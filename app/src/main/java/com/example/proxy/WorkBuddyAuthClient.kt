@@ -56,11 +56,21 @@ class WorkBuddyAuthClient {
 
             val encodedPlatform = URLEncoder.encode(platform.ifBlank { "CLI" }, Charsets.UTF_8.name())
             val url = "$cleanBase/v2/plugin/auth/state?platform=$encodedPlatform"
+            val domainHost = parsedBase.host
+            val isIntl = domainHost.contains("workbuddy.ai") || domainHost.contains("codebuddy.ai")
+            val effectiveUa = if (userAgent.isBlank() || userAgent == com.example.data.ProxyConfig.LEGACY_USER_AGENT) {
+                if (isIntl) com.example.data.ProxyConfig.DEFAULT_INTL_USER_AGENT else com.example.data.ProxyConfig.DEFAULT_USER_AGENT
+            } else userAgent
             val req = Request.Builder()
                 .url(url)
                 .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .header("Accept", "application/json")
-                .header("User-Agent", userAgent.ifBlank { "WorkBuddy/1.0 ProxyGateway" })
+                .header("User-Agent", effectiveUa)
+                .header("X-Product", "SaaS")
+                .header("X-Domain", domainHost)
+                .header("X-IDE-Type", if (isIntl) "WorkBuddy" else "CLI")
+                .header("X-IDE-Name", "WorkBuddy")
+                .header("X-IDE-Version", com.example.data.ProxyConfig.CLIENT_VERSION)
                 .build()
 
             httpClient.newCall(req).execute().use { resp ->
@@ -89,11 +99,21 @@ class WorkBuddyAuthClient {
         try {
             val encodedState = URLEncoder.encode(session.state, Charsets.UTF_8.name())
             val url = "${session.baseUrl}/v2/plugin/auth/token?state=$encodedState"
+            val domainHost = session.baseUrl.toHttpUrlOrNull()?.host ?: ""
+            val isIntl = domainHost.contains("workbuddy.ai") || domainHost.contains("codebuddy.ai")
+            val effectiveUa = if (userAgent.isBlank() || userAgent == com.example.data.ProxyConfig.LEGACY_USER_AGENT) {
+                if (isIntl) com.example.data.ProxyConfig.DEFAULT_INTL_USER_AGENT else com.example.data.ProxyConfig.DEFAULT_USER_AGENT
+            } else userAgent
             val req = Request.Builder()
                 .url(url)
                 .get()
                 .header("Accept", "application/json")
-                .header("User-Agent", userAgent.ifBlank { "WorkBuddy/1.0 ProxyGateway" })
+                .header("User-Agent", effectiveUa)
+                .header("X-Product", "SaaS")
+                .apply { if (domainHost.isNotBlank()) header("X-Domain", domainHost) }
+                .header("X-IDE-Type", if (isIntl) "WorkBuddy" else "CLI")
+                .header("X-IDE-Name", "WorkBuddy")
+                .header("X-IDE-Version", com.example.data.ProxyConfig.CLIENT_VERSION)
                 .build()
 
             httpClient.newCall(req).execute().use { resp ->

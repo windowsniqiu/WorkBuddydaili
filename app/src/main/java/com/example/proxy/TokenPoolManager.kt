@@ -540,6 +540,47 @@ class TokenPoolManager(
         return results
     }
 
+    suspend fun tryRefreshToken(
+        tokenId: Long,
+        config: ProxyConfig,
+        upstreamClient: UpstreamClient
+    ): TokenEntity? {
+        val current = mutex.withLock { cachedTokens.find { it.id == tokenId } } ?: return null
+        if (current.refreshToken.isNullOrBlank()) return null
+        val res = upstreamClient.refreshAccessToken(current, config)
+        val updated = res.updatedToken
+        return if (res.ok && updated != null) {
+            mutex.withLock {
+                val idx = cachedTokens.indexOfFirst { it.id == updated.id }
+                if (idx >= 0) {
+                    cachedTokens[idx] = updated
+                    snapshotList = cachedTokens.toList()
+                }
+            }
+            repository?.updateFullToken(updated)
+            publishStats()
+            emitLog(
+                ProxyLogEntity(
+                    level = LogLevel.INFO,
+                    category = "TOKEN",
+                    tokenLabel = updated.label,
+                    message = "已通过 refreshToken 自动续期"
+                )
+            )
+            updated
+        } else {
+            emitLog(
+                ProxyLogEntity(
+                    level = LogLevel.WARN,
+                    category = "TOKEN",
+                    tokenLabel = current.label,
+                    message = "自动刷新失败：${res.message}"
+                )
+            )
+            null
+        }
+    }
+
     private suspend fun updateCachedToken(updated: TokenEntity) {
         mutex.withLock {
             val idx = cachedTokens.indexOfFirst { it.id == updated.id }

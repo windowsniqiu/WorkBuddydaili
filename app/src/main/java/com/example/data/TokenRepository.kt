@@ -126,6 +126,8 @@ class TokenRepository(private val dao: ProxyDao) {
 
     suspend fun resetAllRecoverable(): Int = dao.resetAllRecoverableTokens(System.currentTimeMillis())
 
+    suspend fun updateFullToken(token: TokenEntity) = dao.updateToken(token)
+
     suspend fun updateTokenTelemetry(token: TokenEntity) {
         dao.updateTokenTelemetry(
             id = token.id,

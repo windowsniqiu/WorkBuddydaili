@@ -369,7 +369,7 @@ fun SettingsScreen(
                             port = portText.toIntOrNull()?.coerceIn(1024, 65535) ?: config.port,
                             upstreamBaseUrl = upstreamUrl.trim().trimEnd('/'),
                             rewriteV1ToV2 = rewriteV1ToV2,
-                            healthProbePath = probePath.trim().ifBlank { "/v2/models" },
+                            healthProbePath = probePath.trim().ifBlank { "/v3/config" },
                             requireProxyApiKey = requireProxyKey,
                             proxyApiKey = proxyApiKey.trim(),
                             adminPassword = adminPassword.trim().ifBlank { config.adminPassword },
